@@ -1,0 +1,112 @@
+
+### Área de estudio
+
+El área de estudio se encuentra `r nombre_region` y esta delimitada por las siguientes coordenadas `r round(st_bbox(data_area_estudio_sf)[[2]],2)`º y `r round(st_bbox(data_area_estudio_sf)[[4]],2)`º latitud Norte y `r round(st_bbox(data_area_estudio_sf)[[1]],2)`º y `r round(st_bbox(data_area_estudio_sf)[[3]],2)`º longitud Oeste abarcando el litoral del estado de `r commas(colindancia_costa$estado)`. La investigación `r periodo_estudio` perteneciente `r estacion_year_desc`. El diseño de muestreo fue de tipo sistemático-estratificado. La separación de los transectos fue de 15 millas náuticas (mn) con una longitud variada de hasta 149 mn. Se recorrieron 17 transectos relativamente perpendiculares a la costa navegando en total **1911** mn (`r 1911 * 1.852` km). Las actividades del crucero se dividieron en diurnas y nocturnas. El periodo diurno comenzó alrededor de las 06:00 y finalizó cerca de las 19:30 horas, dependiendo de la salida y ocultamiento del sol, en las cuales se realizaron: muestreo de huevos y larvas con el sistema CUFES, estaciones oceanográficas y avistamiento y colecta de sargazo holopelágico. En el horario nocturno se efectuaron muestreo de huevos y larvas con el sistema CUFES, estaciones oceanográficas y colecta de sargazo.
+
+### Observación y registro de la tipología de las balsas de sargazo *in situ*
+
+Durante el crucero, desde el puente de mando del BI Dr. Jorge Carranza Fraser se obtuvieron fotografías georreferenciadas de las cinco clasificaciones de acuerdo con las formas y tamaños de las balsas de sargazo holopelágico *in situ* descritas en @ody2019. Dichas clasificaciones se etiquetaron en números romanos del I al V, pero para el análisis se utilizan arábigos entre 1 al 5. La observación y el registró de la tipología de sargazo se realizó entre 6:00 y 19:30 horas aproximadamente. Las fotografías se capturaron con una cámara digital *EOS 6D Mark II de Canon*. Posteriormente las fotos se georreferenciaron con sus respectivos atributos de fecha, hora y variables ambientales. Por otro lado, se obtuvieron muestras para el análisis biológico y cuantificación del peso (kg) de la captura. Cuando se detectaban balsas de la tipología entre 3 y 5 se realizaba el muestreo *in situ* con una lancha.
+
+### Análisis de datos
+
+#### Variables ecogeográficas para la predicción espacial de la tipología de sargazo pelágico
+
+Se utilizaron variables ambientales, biológicas y geográficas (@tbl-variables-ambientales) para el modelamiento espacial. El procesamiento de los datos, análisis estadístico y de modelado espacial se realizaron con el lenguaje de programación R versión `r substr(version$version.string,11,15)` [@RCoreTeam]. La prueba de normalidad de los datos se efectuó a través del método Kolmogorov-Smirnov con el paquete nortest [@nortest_citation]. Se generaron variables geográficas: batimetría [@gebcobathymetriccompilationgroup20242024], pendiente del fondo marino (derivado de la batimetría) con el paquete terra [@terra_citation] y coordenadas geográficas oblicuas (OGC por sus siglas en inglés) [@OGC_citation]. Las variables ambientales se obtuvieron *in situ* con los instrumentos termosalinógrafo (TSG) y CTD (Conductividad, Temperatura, Profundidad). Los datos fueron interpolados mediante los métodos idw, splines (Thin Plate Spline) y kriging [@victor_olaya_citation] con los paquetes fields [@fields_citation] y gstat [@gstat_citation], dependiendo del valor de la Raíz del Error Cuadrático Medio (RMSE) de acuerdo con la validación cruzada [@picard1984; @yang2014]. Los datos del TSG son superficiales (temperatura del agua y salinidad) mientras que los del CTD de la columna de agua (temperatura, salinidad, fluorescencia y oxígeno disuelto). Con estos datos se generaron la profundidad de la termoclina, el valor de la temperatura del agua en esa profundidad, la profundidad de la oxiclina, el valor del oxígeno disuelto a esa profundidad y el máximo de fluorescencia. Para la obtención de estas variables, se generaron capas cada metro de profundidad y se promedió su respectivo valor. Posteriormente, se filtró entre 0-100 m de profundidad y se buscó el valor de cambio (resta del valor superior con respecto al inferior más el promedio para encontrar la máxima diferencia) entre los datos para la obtención de la oxiclina y termoclina. Las resoluciones espaciales de todas las variables se estandarizaron en \~500 m por lado.
+
+```{r}
+#| label: tbl-variables-ambientales
+#| tbl-cap: !expr paste0("Variables incluidas en el modelo para la predicción espacial del NASC ", pie_fig, ". Termo = Termosalinógrafo. Los acrónimos se utilizan con fines de manejo adecuado en R. Los acrónimos que empiezan con pi0. corresponden a las Coordenadas Geográficas Oblicuas (OGC)")
+
+kableExtra::kbl(dplyr::select(tbl_variables_ambientales, -descripcion, -unidad),  
+                  booktabs = T) |> 
+  kable_styling(font_size = 9)
+
+```
+
+#### Modelamiento espacial
+
+Los algoritmos de Machine Learning son aplicados en los modelos de distribución de especies [@redfern2017; @péron2018; @muhling2020; @ryo2020; @beery2021]. En este trabajo, se utilizó el algoritmo Random Forest para predecir la tipología de las balsas de sargazo [@ody2019] a partir de observaciones *in situ* en función de las variables ambientales [@mclaren2019]. Random Forest (RF) es formado por un conjunto de árboles de regresión o clasificación. Este grupo de árboles permiten lograr una mejor precisión y estabilidad [@breiman2001; @rhys2020machine; @genuer2020random]. Sin embargo, en el modelo RF para obtener resultados óptimos es necesario el ajuste de hiperparámetros [@rhys2020machine]. Los hiperparámetros son valores de configuración para crear un modelo [@genuer2020random; @rhys2020machine]. Los más importantes para RF son:
+
+-   ntree: el número de árboles en el bosque, por defecto es 500.
+
+-   mtry: el número de variables seleccionadas al azar en cada ramificación. En regresión por default es p/3 (donde p es el número de variables). El valor óptimo de este parámetro depende del número total de variables y como están relacionadas con la variable respuesta. En la división de los árboles no se utilizan todas las covariables con el propósito de que no presenten correlación entre ellas [@reisinger2021].
+
+-   nodesize: el número mínimo de observaciones que debe contener un nodo terminal de un árbol. En regresión el número de observaciones por defecto es 5.
+
+-   sample.fraction: este hiperparámetro indica la fracción de observaciones que utiliza cada árbol. Los valores más pequeños indican árboles menos correlacionados [@lovelace2019geocomputation].
+
+RF es una alternativa para generar predicciones espaciales [@nussbaum2018; @sekulic2020]; sin embargo, ignoran el contexto geográfico durante el modelado. Una de las soluciones a este problema es utilizar Coordenadas Geográficas Oblicuas [@møller2020]. RF arroja la importancia de las variables predictoras [@ribeiro2016].
+
+#### Validación cruzada espacial y ajuste de hiperparámetros
+
+Para evaluar la capacidad predictiva de un modelo se utilizan técnicas de validación cruzada (VC) [@picard1984, @yang2014]. En el método k-fold los datos se divide en k subconjuntos, uno se utiliza para la validación y el resto (k-1) para el entrenamiento del modelo. Este proceso se repite iterativamente utilizando cada vez un subconjunto distinto para validar y los restantes para entrenar hasta terminar todas las particiones de los datos [@jung2015; @pérez-planells2015]. Posteriormente se calcula para cada registro las diferencias entre el valor observado y el pronosticado y se obtienen los errores de predicción como la Raíz del Error Cuadrático Medio (RMSE). El número de subconjuntos para dividir los datos y realizar la VC depende de la capacidad de cómputo y el número de datos, aunque comúnmente oscila entre 5 y 10 [@schratz2019; @rhys2020machine]. Cuando se realiza la VC es necesario incluir el proceso de ajuste de hiperparámetros [@probst2019; @rhys2020machine]. En el caso de los datos geográficos, la partición aleatoria del conjunto de datos conduce a problemas derivado de la presencia de autocorrelación espacial, lo que ocasiona sobreestimación o subestimación del modelo. Para evitar este inconveniente se utiliza la validación cruzada espacial [@brenning2012; @roberts2017; @schratz2019]. Esta tarea consiste en realizar particiones de los datos que están separados geográficamente y no de forma aleatoria [@valavi2018]. El método que se utiliza en el presente trabajo es mediante la agrupación K-means donde la segmentación se realiza a través de las coordenadas espaciales [@brenning2012]. En la validación del modelo RF la partición de datos (K-fold) debe ser espacial, así como en la búsqueda de hiperparámetros óptimos. El proceso es similar al tradicional [@rhys2020machine], pero integrando las particiones geográficas, para el ajuste espacial de los hiperparámetros [@lovelace2019geocomputation; @schratz2019]. El paquete mlr3spatiotempcv [@mlr3spatiotempcv_citation] realiza la validación cruzada espacial mediante el algoritmo K-means a través del paquete sperrorest [@brenning2012]. mlr3 también contiene al paquete ranger [@ranger_citation] que es utilizado para ejecutar Random Forest. En la validación cruzada espacial y ajuste de hiperparámetros se eligió una partición de `r n_folds[[2]]` (k=`r n_folds[[1]]`) subconjuntos repetidos `r n_repeats[[2]]` veces mediante los paquetes mlr3tuning [@mlr3tuning_citation] y mlr3learners [@mlr3learners_citation]. Estos procesos se repitieron `r n_evals_iteration` veces dando en total `r (n_folds[[1]]*n_repeats[[1]])* n_evals_iteration` modelos. La predicción de la tipología de las balsas de sargazo en la zona de estudio se realizó mediante RF con el metapaquete mlr3 [@mlr3_citation] debido a la distribución asimétrica de la variable. Por otro lado, se realizó la interpolación de la tipología con el el método IDW y la interpolación de la captura de sargazo cuantificado en peso húmedo (kg/m^-2^) con Kriging de acuerdo con la validación cruzada espacial [@hancock2006].
+
+#### Estimación de biomasa de sargazo holopelágico en el mar Caribe mexicano
+
+La estimación de biomasa en toneladas se llevó a cabo de dos maneras: la primera se realizó con imágenes satelitales y la segunda con el muestreo *in situ* de las balsas de sargazo.
+
+##### Estimación de biomasa mediante imágenes satelitales
+
+Se obtuvieron las imágenes satelitales (Mean-WSB-7days-MODIS, SIMAR) históricas de nivel L4 con resolución temporal diaria desde 2014 hasta la fecha de muestreo del gestor SIMAR (Sistema de Información y Análisis Marino Costero, https://simar.conabio.gob.mx/explorer/#) de la CONABIO (Comisión Nacional para el Conocimiento y Uso de la Biodiversidad) con el objetivo de realizar el análisis de series de tiempo en el polígono del área de estudio. Estas imágenes corresponden al promedio diario de la biomasa húmeda para los 7 días previos con unidades de toneladas (t) por píxel, con resolución espacial de \~1 km por lado o 0.01° de Latitud x 0.01° de Longitud [@CiteSimarConabio]. Con las imágenes correspondientes a la fecha de muestreo (29 de mayo al 11 de junio de 2025) y recortadas con el área de estudio, se realizó el promedio y suma por píxel y posteriormente se sumaron los valores para obtener las toneladas totales. Las imágenes se utilizaron cada 5 días. En el caso de las imágenes sentinel 2 (indice AFAI para detectar el sargazo), los datos son proporcionados por el Instituto de Investigaciones Oceanológicas de la Universidad Autónoma de Baja California [@uribe-martínez2022]. El área de los pixeles de sentinel 2 se multiplicaron por el valor de las celdas del ráster (interpolación kriging) del peso húmedo (kg/m^-2^) y se dividieron entre 1000 kg para obtener la biomasa en toneladas.
+
+##### Estimación de biomasa húmeda *in situ* y cálculo del porcentaje de ocupación por tipología de las balsas de sargazo
+
+Para la estimación de la biomasa húmeda de las balsas con Random Forest y la interpolación IDW, se extrajeron porcentajes de los pixeles correspondientes a las clasificaciones(I a V). Para encontrar estos porcentajes, de la capa de puntos se realizaron sus respectivos buffers con diámetro de acuerdo con las tipologías (ec. 1 o 3) descritas en @ody2019. Los diametros se realizaron de la siguiente manera: I = 0.5 m, II = 1, III = 3, IV = 10 y 5 = 50. El esfuerzo de muestreo por día comenzó con la observación entre las 07:00 y las 19:05 horas en los transectos desde puente de mando. Desde este lugar se observó 100 metros hacia babor y otros 100 hacia estribor, conformando 200 metros desde el BI. Con la distancia recorrida entre este horario y los 200 metros se calculó el área barrida por día.
+
+Se determinó el área de cubierta por tipología del área barrida del transecto recorrido por día (ec. 2 o 4).
+
+Sea $AB$ el área barrida del transecto o día. Sea $B_i$ el buffer correspondiente a la tipología $i$ (donde $i\in \{1,2,3,4,5\}$). La intersección del área barrida por transecto con dicho buffer se define como:
+
+$$
+AB_i = AB \cap B_i
+\tag{1}
+$$
+
+El área barrida del transecto $AB_i$ que intersecta el buffer de la tipología $i$. Por lo tanto, el porcentaje de ocupación de la tipología $i$ respecto al área barrida ($AB$) del transecto se calcula mediante:
+
+$$
+P_i = \frac{AB_i}{AB} \times 100
+\tag{2}
+$$
+
+donde $P_i$ es el porcentaje del transecto ocupado por la tipología $i$, $AB_i$ es el área barrida del transecto dentro del buffer de la tipología $i$.
+
+En situaciones donde los buffers de diferentes tipologías se solapan, se asigna prioridad jerárquica entre tipologías. El área barrida del transecto correspondiente a la tipología $i$ se obtiene eliminando las porciones ya asignadas a tipologías de mayor prioridad ($j < i$):
+
+$$
+AB_i = \left( AB \cap B_i \right) \setminus 
+\bigcup_{j < i} \left( AB \cap B_j \right)
+\tag{3}
+$$
+
+Posteriormente, se calcula el porcentaje corregido como:
+
+$$
+P_i = \frac{AB_i}{AB} \times 100
+\tag{4}
+$$
+
+Este procedimiento garantiza que cada superficie del área barrida del transecto pertenezca únicamente a una tipología de buffer, evitando la doble contabilización en zonas de posible solapamiento. Por lo tanto, los valores $P_i$ indican la proporción de cada tipología a lo largo del área barrida del transecto o dia. La suma total de todos los $P_i$ no excederá el 100 %, asegurando una partición espacial coherente. Posteriormente, se promedia el porcentaje de las tipologías por los días de muestreo.
+
+$$
+\overline{P_i} = \frac{1}{n} \sum_{k=1}^{n} P_{i,k}
+\tag{5}
+$$
+
+donde $\overline{P_i}$ es el porcentaje promedio de la tipología $i$, $P_{i,k}$ es el porcentaje en el área barrida del transecto o día $k$, y $n$ es el número de transectos/días.
+
+Estos porcentajes $\overline{P_i}$ de tipologías (ec. 5), se aplicaron mediante un muestreo aleatorio a los pixeles de su respectiva tipología del resultado de la predicción de RF e interpolación IDW con el objetivo de reducir el número de pixeles y se les asignaron un valor de 1. Los pixeles resultantes $A_p$ se multiplican por el valor de las celdas del ráster $W_p$ (interpolación kriging, idw o ) del peso húmedo con unidad de kg/m^-2^ y se dividieron entre 1000 kg para obtener las toneladas (ec. 6). Los pixeles resultantes (\~500 m) por lado ($A_p$) muestran los valores de las toneladas de sargazo húmedo en esa superficie $B_{p,i}$.
+
+$$
+B_{p,i} = A_p\times W_p\times \frac{1}{1000}
+\tag{6}
+$$
+
+Por último, se realiza la suma de todos los pixeles (ec. 7) para obtener la biomasa húmeda total $B_{\text{total}}$ de sargazo en toneladas en el área de investigación
+
+$$
+B_{\text{total}} = \sum_{p=1}^{N}B_{p,i}
+\tag{7}
+$$
+
+El intervalo de confianza del 95% de la biomasa se realizó mediante bootstrap no paramétrico [@diciccio1989; @sullivan2018].

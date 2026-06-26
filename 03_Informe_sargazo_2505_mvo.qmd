@@ -1,0 +1,3977 @@
+---
+title: "Informe sargazo"
+author: "Mario Vásquez Ortiz"
+execute: 
+  echo: false
+  warning: false
+format: 
+  pdf:
+    pdf-engine: pdflatex
+    papersize: "letter"
+    documentclass: book
+    lang: es-MX
+    mainfont: "Montserrat"
+    fontsize: "10pt"
+    number-sections: true
+    margin-left: "3cm"
+    margin-right: "2.5cm"
+    margin-top: "2.5cm"
+    margin-bottom: "2.5cm"
+    fig-pos: "H"
+    include-in-header:
+      text: |
+        \usepackage{float} % Paquete para controlar la posición de figuras y tablas
+        \setlength{\intextsep}{5pt} % Espacio alrededor de figuras y tablas en el texto
+        \setlength{\textfloatsep}{5pt} % Espacio entre figuras/tablas flotantes y el texto
+        \setlength{\floatsep}{2pt} % Espacio entre figuras/tablas flotantes
+        \usepackage{titlesec} % Paquete para personalizar títulos
+        \titlespacing*{\section}{5pt}{5pt}{5pt} % Espaciado para \section
+        \titlespacing*{\subsection}{5pt}{5pt}{5pt} % Espaciado para \subsection
+        \titlespacing*{\subsubsection}{5pt}{5pt}{5pt}  % Espaciado para \subsubsection
+        \setlength{\parskip}{0.5em}  % Elimina el espacio entre párrafos
+        \usepackage{enumitem}  % Paquete para ajustar listas
+        \setlist{nolistsep}  % Elimina el espacio alrededor de las listas
+        \setlength{\partopsep}{0pt}  % Elimina el espacio adicional en listas
+        \setlength{\topskip}{0pt}  % Espacio en la parte superior de la página
+        \setlength{\parindent}{0pt}  % Elimina la sangría inicial
+        \setlength{\itemsep}{0pt}  % Espacio entre ítems en listas
+        \setlength{\parsep}{0pt}  % Espacio entre párrafos en listas
+        \usepackage{caption}  % Paquete para personalizar títulos
+        \captionsetup[table]{labelfont=bf}  % Negritas para tablas
+        \captionsetup[figure]{labelfont=bf}  % Negritas para figuras
+knitr:
+  opts_chunk:
+    dev: png
+    fig.ext: png
+bibliography: references.bib
+csl: Ciencia_pesquera.csl
+
+---
+
+\frontmatter
+
+```{r}
+#| label: load-packages
+pacman::p_load(tidyverse, sf, data.table, kableExtra, scatterpie, oce, MBA, terra, ggnewscale, metR, reshape2, cowplot, vegan, dendextend, gstat, fields, OGC, mlr3, 
+               mlr3spatiotempcv, mlr3learners, mlr3tuning, adehabitatHS, patchwork)
+```
+
+
+```{r}
+#| label: user-controls
+
+### Determinar como se crean los poligonos. TRUE es con los datos registrados. FALSE con datos del GPS
+make_cluster <- T
+buffer_concave <- 4
+
+# colocar el numero y su nombre en texto
+n_folds <- list(5, "cinco")
+n_repeats <- list(5, "cinco")
+n_evals_iteration <- 20
+# Colocar el número de coordenadas geograficas deseadas, o como el resultado sea mejor
+num_coord <- 6
+
+pixel_resolution <- 500
+
+```
+
+## Agradecimientos
+
+## Resumen
+
+## Abstract
+\renewcommand{\contentsname} {Índice}
+\tableofcontents
+\renewcommand{\listtablename} {Índice de tablas}
+\listoftables
+\renewcommand{\listfigurename} {Índice de figuras}
+\listoffigures
+
+\mainmatter
+
+
+```{r}
+#| label: load-data-spatial
+
+gps <- st_read("../capas/vectores/GPSJCFINP2505.gpkg", quiet = TRUE)
+
+mexico <- st_read("../../../../vectores/Mexico_estados.gpkg", quiet = TRUE) |>
+janitor::clean_names() |> 
+  st_crop(gps)
+
+mexico_poligono <- st_read("../../../../vectores/mexico_poligono.gpkg", quiet = TRUE) |> 
+  st_make_valid()|> 
+  st_crop(gps)
+
+mexico_df <-  st_read("../../../2022/JCFINP2204/capas/vectores/gdb.gpkg", 
+                      layer = "capa_mexico", quiet = TRUE)
+
+setDT(mexico_df)
+
+mexico_df  <- mexico_df[long < st_bbox(gps)[[3]] & long > st_bbox(gps)[[1]] & 
+                            lat > st_bbox(gps)[[2]] & lat < st_bbox(gps)[[4]]]
+
+mexico_df <- as.data.frame(mexico_df)
+  
+
+regiones_marinas <- st_read("../../../../vectores/Regiones_marinas.geojson", quiet = TRUE) |>
+janitor::clean_names() |> 
+  st_crop(gps)
+
+linea_costa <- st_read("../../../../vectores/Linea_costa.gpkg", quiet = TRUE) |>
+janitor::clean_names() |> 
+  dplyr::select(estado) |> 
+  st_crop(gps)
+
+localidades <- st_read("../../../../vectores/Localidades_costeras.gpkg", 
+                       quiet = TRUE) |>
+janitor::clean_names() |> 
+  st_crop(gps)
+
+fai_sentinel <- rast("../capas/AFAI_mean.tif") 
+
+
+```
+
+
+```{r}
+#| label: load-data
+
+
+tbl_variables_ambientales <- readxl::read_excel("../datos/tbl_variables_informe.xlsx") 
+
+# Oceanografia
+data_ctd <- read_csv("../oceanografia/JCFINP2505_CTD_bajada.csv", 
+                     show_col_types = FALSE) |> 
+  mutate(Oxygen = Oxygen * 1000 / 32,
+         Salinity = abs(Salinity) -0.4) |> 
+  filter(Pressure >= 5)
+
+data_termo <- read_sf("../oceanografia/jcfinp2505_termosal.gpkg") |> 
+  rename(geometry = geom)
+data_meteo <- read_sf("../oceanografia/jcfinp2505meteorologica.gpkg") |> 
+  rename(geometry = geom)
+data_cufes <- readxl::read_excel("../oceanografia/CUFES_JCF2505_Abundancia 100 m3_Yadian_mvo.xlsx") |> 
+  janitor::clean_names()
+
+data_cufes <- data_cufes |> 
+  dplyr::select(no_sample:total_organismos_org_100_m3) |> 
+  dplyr::filter(no_sample <= max(data_cufes$no_sample, na.rm = TRUE)) |> 
+  mutate(lon = ((abs(longitude_start) + abs(longitude_end))/2)*-1,
+         lat = (latitude_start + latitude_end)/2,
+         dist = round((sqrt((abs(longitude_end)-abs(longitude_start))^2 + 
+                              (latitude_end-latitude_start)^2) * (1852*60))/1852, 2),
+         tsm = temp_o_c_start,
+         sal = sal_ups_start,
+         wind_speed = (start_wind_speed + end_wind_speed)/2, 
+         wind_direction = (start_wind_direction + end_wind_direction)/2
+         )
+
+# Biologia
+
+ruta_bitacora <- "../bitacora/BITÁCORA_JCFINP2505.ods"
+
+bitacora <- readODS::read_ods(ruta_bitacora, sheet = 1) 
+fotos <- readODS::read_ods(ruta_bitacora,  sheet = 2) 
+lancha <- readODS::read_ods(ruta_bitacora,  sheet = 3) |> 
+  janitor::clean_names()
+
+data_sargazo_conabio <- read.csv("../datos/data_sargazo.csv")
+
+data_biologia_sf <- readxl::read_excel("../datos/TDATOS JCFINP2505.xlsx", 
+                                    sheet = "T Datos") |> 
+  janitor::clean_names() |> 
+  dplyr::filter(tipo_de_arrastre == "Lancha") |> 
+  mutate(lon = -((abs(longitud_inicial) + abs(longitud_final))/2), 
+         lat = (abs(latitud_inicial) + abs(latitud_final))/2
+           ) |> 
+  st_as_sf(coords = c("lon", "lat"), crs = 4326) |> 
+  mutate(id = str_remove_all(id, "JCFINP2505"))
+
+data_biologia_lancha_summ_sf <- data_biologia_sf |> 
+  group_by(id) |> 
+  summarise(area_capturada_M2 = max(area_capturada_m2, na.rm = T),
+            .groups = "drop")
+
+data_biologia_sf <- left_join(data_biologia_sf, st_drop_geometry(data_biologia_lancha_summ_sf),
+                           by = c("id" = "id")) |> 
+  mutate(area_capturada_m2 = area_capturada_M2) |> 
+  dplyr::select(-area_capturada_M2) |> 
+  mutate(peso_captura_total_kg = case_when(area_capturada_m2 == 0.5 ~ peso_captura_total_kg  * 2,
+                                           .default = peso_captura_total_kg ),
+         peso_fresco_kg = case_when(area_capturada_m2 == 0.5 ~ peso_fresco_kg * 2,
+                                    .default = peso_fresco_kg)
+         ) |> 
+  mutate(area_capturada_m2 = 1)
+
+data_biologia_lancha_summ_sf <- data_biologia_sf |> 
+  group_by(id) |> 
+  summarise(masa_total_seco_lancha_kg = sum(peso_captura_total_kg, na.rm = T),
+            masa_total_humedo_lancha_kg = sum(peso_fresco_kg, na.rm = T),
+            area_capturada_M2 = max(area_capturada_m2, na.rm = T),
+            .groups = "drop")
+
+tbl_nombre_grupos_cufes <- read.csv("../datos/tbl_nombre_grupos_cufes.csv", fileEncoding = "latin1")
+
+```
+
+```{r}
+#| label: procesar-bitacora
+
+extract_lineas <- function(x){
+  stringr::str_replace_all(x, "\\---", " ") |> 
+    as.numeric()}
+
+colnames(bitacora) <- c("fecha", "hora_utc", "hora_local", "lat_gra", "lat_min", "lon_gra", "lon_min",
+                        "latitud", "longitud", "profundidad", "vel_barco", "vel_viento", "az", "wd",
+                         "fase_lunar", "operador", "observaciones")
+bitacora_col <- bitacora |> 
+  dplyr::select(fecha:hora_local, latitud:observaciones) 
+
+bitacora_numeric <- bitacora_col |>
+  dplyr::select(latitud:wd) |> 
+  purrr::map_dfr(.f = extract_lineas)
+
+bitacora_character <- bitacora_col |> 
+  dplyr::select(fecha:hora_local, fase_lunar:observaciones)
+
+bitacora_coord_error <- cbind(bitacora_character, bitacora_numeric) |> 
+  as_tibble() %>% 
+  mutate(No_fila = 1:nrow(.) + 1) |> 
+  dplyr::filter(latitud > -99999) |> 
+  mutate(longitud = longitud * -1,
+         Error =  case_when(latitud < -90 |  longitud < -360 | latitud > 90 |  longitud > 360 ~ "Fuera del paneta",
+                            latitud < 33 &  longitud < -84 & latitud > 11 &  longitud > -122 ~ "Dentro de la ZEE",
+                            .default = "Fuera de la ZEE"),
+         cambio_guardia = tolower(substr(fecha, 1, 17)),
+         cambio_int = case_when(cambio_guardia == "cambio de guardia" ~ 0,
+                                is.na(cambio_guardia) == TRUE ~ 0,
+                                .default = 1) ) |> 
+  dplyr::filter(Error %in% c("Fuera del paneta", "Fuera de la ZEE"), cambio_int == 1) |> 
+  dplyr::select(No_fila, fecha:hora_local, latitud:wd, fase_lunar: observaciones, Error) 
+
+bitacora_sf <- cbind(bitacora_character, bitacora_numeric) %>%
+  mutate(No_fila = 1:nrow(.) + 1,
+         fecha = as.character(fecha),
+         hora_utc = as.character(hora_utc),
+         hora_local = as.character(hora_local),
+         longitud = longitud * -1,
+         lon = longitud,
+         lat = latitud,
+         cambio_guardia = tolower(substr(fecha, 1, 17)),
+         cambio_int = case_when(cambio_guardia == "cambio de guardia" ~ 0,
+                                is.na(cambio_guardia) == TRUE ~ 0,
+                                .default = 1)
+         ) |> 
+  dplyr::filter(latitud > -99999, cambio_int == 1) |>
+  dplyr::select(No_fila, fecha, hora_utc, hora_local, latitud, longitud, 
+         vel_barco, vel_viento, az, wd, fase_lunar, operador, observaciones, lon, lat) |> 
+  anti_join(bitacora_coord_error, by = join_by(No_fila)) |> 
+  st_as_sf(coords = c("lon", "lat"), crs = 4326)
+
+```
+
+```{r}
+#| label: procesar-fotos
+
+fotos <- janitor::clean_names(fotos) 
+
+df_fotos_sargazo <- bitacora_sf |> 
+dplyr::filter(str_detect(observaciones, "^S[0-9]+")) %>%
+  mutate(observaciones = substr(observaciones, 1, 5),
+         observaciones = str_replace_all(observaciones, c("A" = "")),
+         observaciones = paste0("S", 1:nrow(.))
+         ) |> 
+  left_join(fotos, by = c("observaciones" = "station")) |>
+  mutate(tipo = case_when(sargassum_raft_type_highest == "I" ~ 1,
+                          sargassum_raft_type_highest == "II" ~ 2,
+                          sargassum_raft_type_highest == "III" ~ 3,
+                          sargassum_raft_type_highest == "IV" ~ 4,
+                          sargassum_raft_type_highest == "V" ~ 5,
+                          )
+         ) |> 
+  rename(sea_state_beaufort_scale = sea_state_douglas_scale)
+  
+
+df_lancha <- bitacora_sf |> 
+dplyr::filter(str_detect(observaciones, "L[0-9]+"))
+
+df_jamo <- bitacora_sf |> 
+dplyr::filter(str_detect(observaciones, "J[0-9]+")) %>%
+  mutate(observaciones = paste0("J", 1:nrow(.)))
+
+df_linea_peces <- bitacora_sf |> 
+  mutate(observaciones = tolower(observaciones)) |> 
+dplyr::filter(str_detect(observaciones, "linea|dorado|captura"))
+
+lancha <- lancha |> 
+  st_as_sf(coords = c("longitud", "latitud"), crs = 4326)
+
+```
+
+
+
+```{r}
+#| label: variables-ambientales-raster
+
+lista_var <- list.files(path = "../capas/raster", 
+                        pattern = ".tif", 
+                        full.names = T) 
+
+rast_var <- function(x, y) {
+  img <- rast(x) |> 
+    terra::resample(y, method = "bilinear")
+}
+
+if (length(lista_var) == 0) {
+  print("No hay datos")
+} else {
+  
+  raster_base <- rast(lista_var[1])
+
+stack_var <- purrr::map(.x = lista_var, 
+                        .f = ~rast_var(.x, raster_base)) |> 
+  rast()
+
+rm(raster_base)
+
+data_tsm <- as.data.frame(stack_var["tsm"], xy = TRUE)
+
+breaks_tsm <- (round(max(data_tsm$tsm)) - round(min(data_tsm$tsm)))
+  
+}
+
+
+```
+
+
+```{r}
+#| label: variables
+
+crucero <- unique(data_biologia_sf$crucero)
+
+crs_proj <- 6362
+size_layer <- 5
+
+```
+
+
+```{r}
+#| label: paletes
+
+paleta <- rev(c("#feb483", "#d31f2a", "#ffc000", "#27ab19", "#0db5e6", "#7139fe", "#d16cfa"))
+
+paleta_chla <- c("#3400cc", "#0060ff", "#009cff", "#00ffff", "#00ffb7", "#00ff87", "#00ff57", "#57ff00", 
+                      "#6fff00", "#9fff00", "#ffef00", "#ffcf00", "#ffaf00", "#ff7f00", "#ff5f00", "#ff3f00", 
+                      "#ff2f00")
+
+paleta_sal <- c("#30123b", "#4686fb", "#1be5b5", "#a4fc3c", "#fbb938", "#e3440a", "#7a0403")
+
+paleta_ph = c("#440154", "#443a82", "#31688e", "#21908d", "#35b779", "#8fd744", "#fde725")
+
+#color_masas_agua <- c("GCW" = "#ffb000",
+#                      "CCW" = "#0000f6",
+#                      "T" = "#009400", 
+#                      "TSW" = "#000000", 
+#                      "StSsW" = "#f70000", 
+#                      "PIW" = "#f700fd",
+#                      "SAW" = "#0db5e6",
+#                      "StSW" = "#feb483")
+
+color_masas_agua <- c("CSW" = "#ffb000",
+                      "SUW" = "#0000f6",
+                      "TACW" = "#000000", 
+                      "AAIW" = "#f70000", 
+                      "NADW" = "#0db5e6",
+                       "T" = "#009400")
+
+paleta_mdb <- c("#4a9c0f", "#fffa68", "#ffb326", "#92641e", "#ffffff")
+
+paleta_O_tukey <- c("Rara"= "#ff0000", 
+                    "Dominante" = "#007518", 
+                    "Abundante" = "#00b0f0",
+                    "Frecuente" = "#9736D9")
+
+
+color_sexo <- c("Machos" = "#5b9bd5", "Hembras" = "#ed7d31", "Indeterminados" = "#a5a5a5")
+
+paleta_llenado_estomago <- c("Vacío" = "#e6e6e6", "Medio" = "#a8a8a8", "Lleno" = "#191919")
+
+paleta_contenido_graso <- c("Sin grasa" = "#e6e6e6", "Poca grasa" = "#a8a8a8", "Mucha grasa" = "#191919")
+
+paleta_estadio_gonadal <- c("0" = "#ffffb2", "I" = "#fed976", "II" = "#feb24c","III" = "#fd8d3c", "IV" = "#f03b20", "V" = "#bd0026")
+
+paleta_multiples <- c("#b35df5", "#335e8f", "#fd8d3c", "#f55b6d", "#7afaed", "#35964f", "#8a3878", "#eea4f5", "#1e1e1e", "#a1ccf7", "#fefa25", "#5a8a7c", "#4851b8", "#ff0000","#feb483", "#f55dd4", "#0000f6", "#8f6736", "#943d35", "#d9598e", "#87b54e", "#e8f799", "#bd0026", "#3d86a1", "#b5729c", "#6b5585", "#51b340", "#79ba87"  )
+
+paleta_cps <- c("S. sagax" = "#ff3333", 
+                "E. mordax" = "#33d785",
+                "S. japonicus" = "#33ffff",
+                "T. symmetricus" = "#3333ff",
+                "E. acuminatus" = "#a6cee3",
+                "Opisthonema spp." = "#ff7f00",
+                "O. refulgens" = "#fb9a99",
+                "O. altus" = "#6a3d9a",
+                "C. mysticetus" = "#cab2d6")
+
+paleta_eggs <- c("Sardina" = "#ff3333", 
+                "Anchoveta" = "#33d785",
+                "Sardina japonesa" = "#a6cee3",
+                "Charrito" = "#3333ff",
+                "Calamar" = "#8f6736")
+
+paleta_tipologia <- c("I" = "#d9d9d9", "II" = "#bdbdbd", 
+                      "III" = "#969696", "IV" = "#636363", "V" = "#252525")
+
+```
+
+
+```{r}
+#| label: theme
+
+#extrafont::font_import()
+
+# Funcion para darle formato a las graficas 
+theme_plot_main <- function(...) {
+  theme(
+    text = element_text(size = 8),
+    panel.background = element_rect(fill = NA, color = NA),
+    panel.grid = element_blank(),
+    panel.border = element_rect(fill = NA, 
+                                    linewidth = 0.1, 
+                                    color = "black"),
+    legend.margin = margin(t = 0, r = 0, b = 0, l = 0),
+    legend.box.margin = margin(t = 0, r = 0, b = 0, l = 0),
+    legend.box.spacing = unit(0.1, "cm"),
+    plot.margin = margin(t = 0.6, r = 0.7, b = 0, l = 0),
+    axis.ticks = element_line(linewidth = 0.2),
+    legend.key = element_blank(),
+    ...
+  )
+}
+
+# Funcion para darle formato a la grafica del ONI
+theme_boletin <- function(...) {
+  theme(
+    axis.ticks = element_line(linewidth = 0.1),
+    panel.background = element_rect(fill = "white"),
+    panel.grid.major.y  = element_line(colour = "gray", size = 0.2),
+    panel.border = element_rect(
+      colour = "gray",
+      fill = NA,
+      linewidth = 0.2
+    ),
+    legend.position = c(0.5, 0.90),
+    legend.direction = "horizontal",
+    legend.title = element_blank(),
+    text = element_text(size = 8),
+    plot.margin = margin(t = 0, r = 0.5, b = 0, l = 0),
+  ...)
+}
+
+# Funcion para darle estilos a cualquier mapa
+theme_map_main <- function(...) {
+  theme(
+    panel.background = element_rect(fill = NA, color = NA),
+    panel.grid = element_blank(),
+    panel.border = element_rect(fill = NA, 
+                                linewidth = 0.1,
+                                color = "black"),
+    axis.text = element_text(size = 5),
+    axis.title = element_blank(),
+    axis.ticks = element_line(linewidth = 0.2),
+    legend.text = element_text(face = "italic", size = 5, 
+                               margin = margin(b = 0, l=0, t= 0, r = 0)),
+    legend.margin = margin(t = 0, r = 0, b = 0, l = 0),
+    legend.box.margin = margin(t = 0, r = 0, b = 0, l = 0),
+    legend.key = element_blank(),
+    legend.spacing.y = unit(0.1, 'cm'),
+    plot.margin = margin(t = 0, r = 0, b = 0, l = 0),
+    plot.title = element_text(margin = margin(b = 0.1, l=0.1, t=0.1, r=0.1)),
+    ...
+  )
+}
+
+
+# Funcion para darle formato a los mapas con facetas
+theme_map_facet <- function(...) {
+  theme(#axis.text.x = element_text(angle = 90, hjust = 0.9),
+        axis.text = element_text(size = 5),
+        #legend.position = "bottom",
+        legend.margin = margin(t = 0, r = 0, b = 0, l = 0),
+        legend.box.margin = margin(t = 0, r = 0, b = 0, l = 0),
+        legend.box.spacing = unit(0.1, "cm"),
+        legend.text = element_text(size = 6),
+        legend.spacing.y = unit(0.1, 'cm'),
+        legend.key.width = unit(0.1, "cm"),
+        legend.key.height = unit(0.1, "cm"),
+        legend.key = element_blank(),
+        text = element_text(size = 8),
+        axis.title = element_blank(),
+        plot.margin = margin(t = 0, r = 0, b = 0, l = 0), 
+        axis.ticks = element_line(linewidth = 0.2),
+        panel.background = element_rect(fill = NA, color = NA),
+        panel.grid = element_blank(),
+        panel.border = element_rect(fill = NA, 
+                                    linewidth = 0.1, 
+                                    color = "black"),
+        ...
+        )
+}
+
+```
+
+
+```{r}
+#| label: functions
+
+extraer_estadisticas_basicas <- function(col_summary, nombre_col_resumen) {
+  
+  df = col_summary |> 
+    as.data.frame()
+  colnames(df) <- "col_estadisticas"
+  
+  resumen <- summary(df$col_estadisticas, na.rm = TRUE)
+  ncol_df <- as.character(length(df$col_estadisticas))
+  max_df <- as.character(round(resumen[[6]],2))
+  min_df <- round(min(df$col_estadisticas, na.rm = TRUE),3)
+  median_df <- round(median(df$col_estadisticas, na.rm = TRUE), 2)
+  mean_df <- round(mean(df$col_estadisticas, na.rm = TRUE), 2)
+  sd_df <- round(sd(df$col_estadisticas, na.rm = TRUE),2)
+  primer_cuartil <- round(resumen[[2]],2)
+  tercer_cuartil <- round(resumen[[5]],2)
+  asimetria_df <- round(psych::skew(df$col_estadisticas),2)
+  kurtosis_df <- round(psych::kurtosi(df$col_estadisticas),2)
+  varianza <- round(var(df$col_estadisticas, na.rm = TRUE),2)
+  
+  tabla_resumen <- tibble(
+  Parámetro = c("Obs.", "Mín.", "Q1", "Media", "Mediana","Varianza","SD", "Q3",
+                "Máx.","Asimetría","Curtosis"),
+  resumen = c(ncol_df, min_df, primer_cuartil, mean_df, median_df, varianza, sd_df,
+              tercer_cuartil, max_df, asimetria_df, kurtosis_df))
+  
+  colnames(tabla_resumen) <- c("Parámetro", nombre_col_resumen)
+  
+  return(tabla_resumen)
+}
+
+asignar_estacion <- function(x){
+  
+  if(is.na(ymd(x)) == TRUE) {
+    return(NA)
+  } else {
+    fecha <- ymd(x)
+    julian_day <- yday(fecha)
+    
+    is_bisiesto <- function(y) {
+      year_e = as.numeric(year(y))
+      if (year_e %% 4 == 0) {
+        if (year_e %% 100 != 0 || year_e %% 400 == 0) {
+          return(TRUE)
+        }
+      }
+      return(FALSE)
+    }
+    
+    year_type <- is_bisiesto(fecha)
+    
+    if(year_type == TRUE) {
+      if (julian_day >= 80 && julian_day < 173) {
+        estacion <- "primavera"
+      } else if (julian_day >= 173 && julian_day < 266) {
+        estacion <- "verano"
+      } else if (julian_day >= 266 && julian_day < 356) {
+        estacion <- "otoño"
+      } else {
+        estacion <- "invierno"
+      }
+      return(estacion)
+      
+    } else {
+      if (julian_day >= 79 && julian_day < 172) {
+        estacion <- "primavera"
+      } else if (julian_day >= 172 && julian_day < 265) {
+        estacion <- "verano"
+      } else if (julian_day >= 265 && julian_day < 355) {
+        estacion <- "otoño"
+      } else {
+        estacion <- "invierno"
+      }
+      return(estacion)
+    }
+  }
+}
+
+distancia_vecinos <- function(capa_base, capa_vecino) {
+  capa_vecino_type <- capa_vecino |> 
+    st_make_valid() |> 
+    slice(1)
+  
+  if (st_geometry_type(capa_vecino_type) == "POINT") {
+    capa_vecino <-  capa_vecino %>%
+      mutate(x = st_coordinates(.)[,"X"],
+             y = st_coordinates(.)[,"Y"]) 
+  } else {
+    capa_vecino <- capa_vecino |> 
+      st_cast(to = "MULTIPOINT") |> 
+      st_cast(to = "POINT") %>%
+      mutate(x = st_coordinates(.)[,"X"],
+             y = st_coordinates(.)[,"Y"]) 
+  }
+  
+  capa_base <- capa_base %>%
+    mutate(X = st_coordinates(.)[,"X"],
+           Y = st_coordinates(.)[,"Y"]) 
+  
+  nearest_layer <- cbind(capa_base,
+                         st_drop_geometry(capa_vecino)[st_nearest_feature(capa_base,
+                                                                          capa_vecino), ] ) 
+  datos_lineas_vecinos <- data.frame()
+  
+  for (i in 1:nrow(nearest_layer)) {
+    punto_inicio <- st_point(c(nearest_layer$X[i], 
+                               nearest_layer$Y[i]))
+    punto_fin <- st_point(c(nearest_layer$x[i], 
+                            nearest_layer$y[i]))
+    
+    linea <- st_linestring(c(punto_inicio, punto_fin))
+    sf_linea <- st_sfc(linea) |> 
+      st_as_sf() %>%
+      mutate(id = i,
+             dist_km = round((as.numeric(st_length(.)) * (1852*60))/1000, 1)
+             )
+    
+    sf_linea <- st_set_crs(sf_linea, st_crs(capa_base))
+    datos_lineas_vecinos <- rbind(datos_lineas_vecinos, 
+                                  sf_linea)
+  }
+  
+  datos_sf <- nearest_layer  |> 
+    cbind(st_drop_geometry(datos_lineas_vecinos))
+  
+  datos_sf_linea <- nearest_layer |> 
+    st_drop_geometry() |> 
+    cbind(datos_lineas_vecinos) |> 
+    st_as_sf()
+  
+  return(list(datos_sf_point = datos_sf,
+         datos_sf_linea = datos_sf_linea)
+         )
+}
+
+nearest_sf <- function(data_target, data_nearest){
+  index_nearest <- st_nearest_feature(data_target, 
+                                      data_nearest)
+  nearest <- cbind(data_target, 
+                   st_drop_geometry(data_nearest)[index_nearest,])
+  return(nearest)
+}
+
+classify_nasc  <- function(data_classify){
+  df <- as.data.frame(data_classify)
+  colnames(df) <- "x"
+  df <- df |> 
+    mutate(color_nasc = case_when(x == 0 ~ "#000000",
+                                x > 0 & x < 200 ~ "#181010",
+                                x > 200 & x < 500 ~ "#00c5ff",
+                                x > 500 & x < 2000 ~ "#ffff00",
+                                x > 2000 & x < 5000 ~ "#ffaa00",
+                                x > 5000 & x < 20000 ~ "#e60000",
+                                x > 20000 & x < 50000 ~ "#ffbebe",
+                                x > 50000 ~ "#f674fa"),
+         size_nasc = case_when(x == 0 ~ 0.1,
+                                x > 0 & x < 200 ~ 0.5,
+                                x > 200 & x < 500 ~ 1,
+                                x > 500 & x < 2000 ~ 2,
+                                x > 2000 & x < 5000 ~ 3,
+                                x > 5000 & x < 20000 ~ 4,
+                                x > 20000 & x < 50000 ~ 5,
+                                x > 50000 ~ 6),
+         label_nasc = case_when(x == 0 ~ "0",
+                                x > 0 & x < 200 ~ "0-200",
+                                x > 200 & x < 500 ~ "200-500",
+                                x > 500 & x < 2000 ~ "500-2000",
+                                x > 2000 & x < 5000 ~ "2000-5000",
+                                x > 5000 & x < 20000 ~ "5000-20000",
+                                x > 20000 & x < 50000 ~ "20000-50000",
+                                x > 50000 ~ ">50000")
+           ) |> 
+    dplyr::select(-x)
+  return(df)
+}
+
+crear_df_sf_surgencias <- function(link) {
+  metadato <- readLines(link, n = 8)
+  
+  lat <- as.numeric(substr(metadato[1], 45, 46))
+  lon <- as.numeric(substr(metadato[1], 49, 51) ) * -1
+  df_sf <- data.frame(lon, lat) |> 
+    st_as_sf(coords = c("lon", "lat"), crs = 4326)
+  
+}
+
+crear_surgencias_acumuladas_periodo <- function(link_tbl, 
+                                                year_base_clima = 2010,
+                                                year_estudio,
+                                                date_clip,
+                                                zona_cui){
+  surgencias <- read.table(link_tbl, skip = 6) |>
+    mutate(
+      Date = ymd(V1),
+      Year = substr(V1, 1,4),
+      Month = month(Date),
+      Day = day(Date),
+      julian_day = yday(Date),
+      Index = V2
+    ) |>
+    dplyr::select(Year, Month, Day, julian_day, Date, Index) |>
+    dplyr::filter(Index  != -9999) |> 
+    arrange(Year,  Month, Day)
+  
+  accumulated_sums <- function(data_index, year_index) {
+    data_index |>
+      dplyr::filter(Year == year_index) |>
+      mutate(valores_acumulados = cumsum(Index)) |> 
+      arrange(Year, Month, Date)
+  } 
+  
+  surgencias_acumulados <- data.frame()
+  
+  for (i in unique(surgencias$Year)) {
+    df_surgencias = accumulated_sums(surgencias, i)
+    surgencias_acumulados = rbind(df_surgencias, surgencias_acumulados) |> 
+      arrange(Year,  Month, Day)
+  }
+  
+  statistics_daily_values <- surgencias |> 
+    dplyr::filter(Year <= year_base_clima) |> 
+    group_by(julian_day) |> 
+    summarise(Promedio_index = mean(Index, na.rm = TRUE),
+              Desvest_index = sd(Index, na.rm = TRUE),
+              Conteo_index = n(),
+              Min_index = min(Index, na.rm = TRUE),
+              Max_index = max(Index, na.rm = TRUE), 
+              .groups = "drop") |> 
+    mutate(valores_acumulados_clima = cumsum(Promedio_index))
+  
+  surgencias_acumulados_climatologia <- surgencias_acumulados |> 
+    left_join(statistics_daily_values, by = c("julian_day" = "julian_day")) |> 
+    mutate(zona = zona_cui)
+  
+  surgencias_acumulados_climatologia_year <- surgencias_acumulados_climatologia |> 
+    dplyr::filter(Year == year_estudio, Date < date_clip) |> 
+    mutate(zona = zona_cui)
+  
+  df_periodo_estudio <- data.frame(year = c(start_date, start_date, end_date, end_date, start_date),
+                                value_cumsum = c(min(surgencias_acumulados_climatologia_year$valores_acumulados_clima),
+                                                 Inf,
+                                                 Inf,
+                                                 min(surgencias_acumulados_climatologia_year$valores_acumulados_clima),
+                                                 min(surgencias_acumulados_climatologia_year$valores_acumulados_clima))
+  ) |> 
+    mutate(zona = zona_cui)
+  
+  df_surgencias_periodo <- surgencias_acumulados_climatologia |> 
+    dplyr::filter(Date >= start_date, Date <= end_date) |> 
+    mutate(zona = zona_cui)
+  
+  return(list(df_surgencias = surgencias_acumulados_climatologia,
+              df_surgencias_year = surgencias_acumulados_climatologia_year,
+              df_periodo_estudio = df_periodo_estudio,
+              df_surgencias_periodo = df_surgencias_periodo)
+         )
+  
+}
+
+seccion_paralela_costa_lat <- function(data_ctd, eo, variable, capa_mexico, capa_batimetria) {
+  
+  if (variable == "Temperature") {
+    nombre_paleta = "Temperatura (°C)"
+    # color ODV (OceanDataView)
+    paleta_color <- rev(c("#feb483", "#d31f2a", "#ffc000", "#27ab19", "#0db5e6", "#7139fe", "#d16cfa"))
+    line_binwidth <- 2
+    line_breaks <- 20
+  } else if (variable == "Oxygen") {
+    nombre_paleta =  expression(O[2]~(mu*mol/~kg))
+    paleta_color <- c("#fef51c", "#f7bc32", "#46d082", "#15ace5", "#4460ff", "#2e1e84")
+    line_binwidth <- 1
+    line_breaks <- 2
+  } else if (variable == "Salinity") {
+    nombre_paleta = "Salinidad (UPS)"
+    paleta_color <- c("#30123b", "#4686fb", "#1be5b5", "#a4fc3c", "#fbb938", "#e3440a", "#7a0403")
+    line_binwidth <- 0.2
+    line_breaks <- 34.5
+    
+  } else if (variable == "Chla") {
+    nombre_paleta = "Clorofila-a (µg/l)"
+    paleta_color <- c("#3400cc", "#0060ff", "#009cff", "#00ffff", "#00ffb7", "#00ff87", "#00ff57", "#57ff00", 
+                      "#6fff00", "#9fff00", "#ffef00", "#ffcf00", "#ffaf00", "#ff7f00", "#ff5f00", "#ff3f00", 
+                      "#ff2f00")
+    line_binwidth <- 0.2
+    line_breaks <- 1
+  } else if (variable == "Conductivity") {
+    nombre_paleta = "Conductividad (uS/cm)"
+    paleta_color <- rev(c("#feb483", "#d31f2a", "#ffc000", "#27ab19", "#0db5e6", "#7139fe", "#d16cfa"))
+  } else if (variable == "pH") {
+    nombre_paleta = "pH"
+    paleta_color = c("#440154", "#443a82", "#31688e", "#21908d", "#35b779", "#8fd744", "#fde725")
+    line_binwidth <- 0.1
+    line_breaks <- 7.5
+  } else if (variable == "PAR") {
+    nombre_paleta = expression (paste("PAR (µmol s" ^ "1", "m"^ "2", ")"))
+    paleta_color <- rev(c("#feb483", "#d31f2a", "#ffc000", "#27ab19", "#0db5e6", "#7139fe", "#d16cfa"))
+    line_binwidth <- 2
+    line_breaks <- 10
+  } else {
+    nombre_paleta = variable
+    paleta_color <- rev(c("#feb483", "#d31f2a", "#ffc000", "#27ab19", "#0db5e6", "#7139fe", "#d16cfa"))
+    line_binwidth <- 2
+    line_breaks <- 20
+  }
+  
+  # Objeto sf para el mapa
+  estaciones <- data_ctd |> 
+    group_by(Station) |> 
+    summarise(long = mean(Longitude),
+              lat  = mean(Latitude))  |> 
+    st_as_sf(coords = c("long", "lat"), crs = 4326) 
+  
+  # Datos para realizar la seccion
+  ctd <- data_ctd |> 
+    dplyr::filter(Station %in% eo) |> 
+    mutate(depth = -Depth) |> 
+    dplyr::select(Station, Longitude, Latitude, depth, SigmaT, variable) |> 
+    dplyr::filter(depth >= -505) 
+  
+  # Realizar la interpolacion para la seccion 
+  ctd_mba <-
+    mba.surf(ctd[c("Latitude", "depth", variable)],
+             no.X = 500,
+             no.Y = 500,
+             extend = T)
+  
+  dimnames(ctd_mba$xyz.est$z) <-
+    list(ctd_mba$xyz.est$x, ctd_mba$xyz.est$y)
+  
+  ctd_mba <-
+    melt(
+      ctd_mba$xyz.est$z,
+      varnames = c('Latitude', 'depth'),
+      value.name = 'variable_seccion'
+    ) |> 
+    filter(depth < 0) |> 
+    mutate(variable_s = round(variable_seccion, 1))
+  
+  mba_SigmaT <-
+    mba.surf(ctd[c("Latitude", "depth", "SigmaT")],
+             no.X = 300,
+             no.Y = 300,
+             extend = T)
+  
+  dimnames(mba_SigmaT$xyz.est$z) <-
+    list(mba_SigmaT$xyz.est$x, mba_SigmaT$xyz.est$y)
+  
+  mba_SigmaT <-
+    melt(
+      mba_SigmaT$xyz.est$z,
+      varnames = c('Latitude', 'depth'),
+      value.name = 'SigmaT'
+    ) |> 
+    filter(depth < 0) |> 
+    mutate(SigmaT = round(SigmaT, 1))
+  
+  ctd_eo <- ctd |> 
+    group_by(Station) |> 
+    summarise(lon = mean(Longitude),
+              lat  = mean(Latitude)) |> 
+    arrange(lat)
+  
+  transecto <- data.frame()
+  no_fila <- nrow(ctd_eo)
+  
+  for (k in 1:nrow(ctd_eo)) {
+    punto_ini_b <- st_point(c(ctd_eo$lon[k], 
+                              ctd_eo$lat[k]))
+    
+    if (k < no_fila) {
+      punto_fin_b <- st_point(c(ctd_eo$lon[k+1], 
+                                ctd_eo$lat[k+1]))
+      
+    } else {
+      punto_fin_b <- st_point(c(ctd_eo$lon[k], 
+                                ctd_eo$lat[k]))
+    }
+    
+    linea_b <- st_linestring(c(punto_ini_b, punto_fin_b))
+    sf_linea_b <- st_sfc(linea_b) |> 
+      st_as_sf() 
+    
+    sf_linea_b <- st_set_crs(sf_linea_b, 4326)
+    transecto <- rbind(transecto, 
+                       sf_linea_b)
+  }
+  
+  transecto_depth <- capa_batimetria |>   
+    crop(vect(transecto)) |> 
+    mask(vect(transecto)) |> 
+    as.data.frame(xy = TRUE)
+  
+  colnames(transecto_depth) <- c("Longitude", "Latitude", "depth")
+  
+  transecto_depth <- transecto_depth |> 
+    mutate(depth = abs(depth) * -1) |> 
+    filter(depth < -5) |> 
+    arrange(Latitude) |> 
+    na.omit() 
+  
+  transecto_depth$depth[1] <- min(transecto_depth$depth)
+  transecto_depth$depth[nrow(transecto_depth)] <-
+    min(transecto_depth$depth)
+  
+  # Capas para realizar mapa de la localizacion
+  baty <- capa_batimetria |> 
+    crop(vect(estaciones))
+  
+  baty_df <- baty |> 
+    as.data.frame(xy =TRUE)
+  colnames(baty_df)[3] <- "depth_baty"
+  baty_df  <- baty_df |> 
+    filter(depth_baty > 1) |> 
+    mutate(depth_baty = abs(depth_baty)*-1)
+  
+  color_baty <- c("#4a9c0f", "#fffa68", "#ffb326", "#92641e", "#ffffff")
+  # Elaborar mapa de localizacion de las estaciones 
+  map <- ggplot() +
+    geom_raster(data = baty_df, aes(x,y, fill = depth_baty), 
+                show.legend = FALSE) +
+    scale_fill_gradientn(colours = color_baty) +
+    geom_sf(data = st_crop(capa_mexico, estaciones) ) +
+    geom_sf(data = transecto, color = "blue", lwd = 1.2) +
+    scale_colour_manual(values = c("blue"), guide = "none") +
+    geom_sf(data = estaciones, size = 0.5) +
+    coord_sf(xlim = c(st_bbox(estaciones)[[1]], st_bbox(estaciones)[[3]]), 
+             ylim = c(st_bbox(estaciones)[[2]], st_bbox(estaciones)[[4]])) +
+    labs(x = "", y = "") +
+    theme_void()
+  
+  # Grafica de la seccion vertical
+  seccion <- ggplot(data = ctd_mba, aes(x = Latitude, y = depth)) +
+    geom_raster(aes(fill = variable_s)) +
+    geom_contour(data = mba_SigmaT, aes(x = Latitude, y = depth, z = SigmaT), 
+                 colour = "white", size = 0.1) +
+    geom_text_contour(data = arrange(mba_SigmaT, desc(SigmaT)), 
+                      aes(x = Latitude, y = depth, z = round(SigmaT, 2)), check_overlap = TRUE, 
+                      size = 2,  binwidth  = 0.1, color = "white") +
+    geom_point(data = ctd, aes(x = Latitude, y = depth), size = 0.05) +
+    geom_polygon(data = transecto_depth, aes(x = Latitude, y = depth),
+                 fill = "#2c2c2c",
+                 colour = "#2c2c2c") +
+    scale_fill_gradientn(colours = paleta_color) +
+    labs(y = "Profundidad (m)", x = "Latitud (°)", fill = nombre_paleta) +
+    coord_cartesian(
+      expand = F,
+      ylim = c(min(ctd_mba$depth), -5),
+      xlim = c(
+        min(ctd_mba$Latitude) + (1 / (1852 * 60)) * (200),
+        max(ctd_mba$Latitude) - (1 / (1852 * 60)) * (200)
+      )
+    ) + 
+    #scale_x_reverse()  +
+    guides(size = guide_legend(order = 1),
+           color = guide_legend(order = 2))
+    
+    return(list(seccion, map))
+  
+}
+
+filtrar_parametros_biologicos_pelagicos <- function(datos_biologicos, 
+                                                    variable_filtrar, 
+                                                    datos_sf) {
+  datos_pelagicos_biologicos_variable <- datos_biologicos[, c("lance", variable_filtrar, "especie")]
+  colnames(datos_pelagicos_biologicos_variable) <- c("lance", "variable_filtrar", "especie")
+  
+  datos_pelagicos_biologicos_variable <- datos_pelagicos_biologicos_variable |> 
+    group_by(lance, variable_filtrar, especie) |> 
+    summarise(n = n(), 
+              .groups = "drop") |> 
+    pivot_wider(names_from = variable_filtrar,
+                values_from = n,
+                values_fill = 0)
+  
+  datos_pelagicos_biologicos_variable_lances_sf <- datos_pelagicos_biologicos_variable |> 
+    left_join(datos_sf, by = c("lance" = "lance")) |> 
+    st_as_sf()
+  
+  datos_pelagicos_biologicos_variable_lances_sf$lon <- st_coordinates(datos_pelagicos_biologicos_variable_lances_sf)[,"X"]
+  
+  datos_pelagicos_biologicos_variable_lances_sf$lat <- st_coordinates(datos_pelagicos_biologicos_variable_lances_sf)[,"Y"]
+  
+  datos_pelagicos_biologicos_variable_lances_sf <- datos_pelagicos_biologicos_variable_lances_sf |> 
+    st_drop_geometry()
+  return(datos_pelagicos_biologicos_variable_lances_sf)
+}
+
+perfil_vertical <- function(datos, variable_x){
+  datos_ctd <- datos[, c("Pressure", variable_x, "masa_agua")]
+  datos_ctd <- datos_ctd |> dplyr::filter(Pressure <= 500)
+  colnames(datos_ctd) <- c("Pressure", "variable_xx", "masa_agua")
+  
+  if (variable_x == "Chla") {
+    etiqueta_x = "Chla (µg/l)"
+    etiqueta_y = ""
+    position_legend = c(0.65, 0.45)
+  } else if (variable_x == "Temperature") {
+    etiqueta_x = "Temperatura (°C)"
+    etiqueta_y = "Profundidad (m)"
+    position_legend = "none"
+  } else if (variable_x == "Salinity") {
+    etiqueta_x = "Salinidad UPS"
+    etiqueta_y = ""
+    position_legend = "none"
+  } else if (variable_x == "Oxygen") {
+    etiqueta_x =  expression(O[2]~(mu*mol/~kg))
+    etiqueta_y = "Profundidad (m)"
+    position_legend = "none"
+  } else if (variable_x == "pH") {
+    etiqueta_x = "pH"
+    etiqueta_y = ""
+    position_legend = "none"
+  } else if (variable_x == "SigmaT") {
+    etiqueta_x = expression (paste("A. Densidad (Kg/m" ^ "3", ")"))
+    etiqueta_y = ""
+    position_legend = "none"
+  } else {
+    etiqueta_x = variable_x
+    etiqueta_y = "Profundidad (m)"
+    position_legend = "none"
+  }
+  
+  g <- ggplot(datos_ctd,
+              aes(x = variable_xx, y = Pressure, color = masa_agua)) +
+    geom_point(size = 0.3) +
+    scale_color_manual( values = color_masas_agua) +
+    scale_y_reverse() +
+    labs(color = "Masas de agua", y = etiqueta_y, x = etiqueta_x ) +
+    guides(color = guide_legend(override.aes = list(size=2))) 
+  
+  return(g)
+}
+
+agrupar_dos <- function(data, group1, group2){
+  data_summ <- data |> 
+  group_by({{group1}}, {{group2}}) |> 
+  summarise(n = n(),
+            .groups = "drop"
+            ) |> 
+  group_by({{group1}}) |> 
+  summarise(n = n(),
+            .groups = "drop"
+            )
+}
+
+seccion_vertical_burbuja <- function(data_target, var_x, var_y, variable,
+                                         data_bubble, var_xb, var_yb, variable_bubble,
+                                         name_x, name_y, name_size){
+  if (variable == "Temperature") {
+    nombre_paleta = "Temperatura \n (°C)"
+    paleta_color <- rev(c("#feb483", "#d31f2a", "#ffc000", "#27ab19", "#0db5e6", "#7139fe", "#d16cfa"))
+    line_binwidth <- 2
+    line_breaks <- 14
+  } else if (variable == "Oxygen") {
+    nombre_paleta =  expression(O[2]~(mu*mol/~kg))
+    paleta_color <- c("#fef51c", "#f7bc32", "#46d082", "#15ace5", "#4460ff", "#2e1e84")
+    line_binwidth <- 31
+    line_breaks <- 62
+  } else if (variable == "Salinity") {
+    nombre_paleta = "Salinidad \n (UPS)"
+    paleta_color <- c("#30123b", "#4686fb", "#1be5b5", "#a4fc3c", "#fbb938", "#e3440a", "#7a0403")
+    line_binwidth <- 0.2
+    line_breaks <- 35
+    
+  } else if (variable == "Chla") {
+    nombre_paleta = "Clorofila-a \n (µg/L)"
+    paleta_color <- c("#3400cc", "#0060ff", "#009cff", "#00ffff", "#00ffb7", "#00ff87", "#00ff57", "#57ff00", 
+                      "#6fff00", "#9fff00", "#ffef00", "#ffcf00", "#ffaf00", "#ff7f00", "#ff5f00", "#ff3f00", 
+                      "#ff2f00")
+    line_binwidth <- 0.5
+    line_breaks <- 1
+  } else if (variable == "Conductivity") {
+    nombre_paleta = "Conductividad \n (uS/cm)"
+    paleta_color <- rev(c("#feb483", "#d31f2a", "#ffc000", "#27ab19", "#0db5e6", "#7139fe", "#d16cfa"))
+  } else if (variable == "fluorescence") {
+    nombre_paleta = expression (paste("Fluorescencia \n mg/m"^"3"))
+    paleta_color = c("#3400cc", "#0060ff", "#009cff", "#00ffff", "#00ffb7", "#00ff87", "#00ff57", "#57ff00", 
+                     "#6fff00", "#9fff00", "#ffef00", "#ffcf00", "#ffaf00", "#ff7f00", "#ff5f00", "#ff3f00", 
+                     "#ff2f00")
+    line_binwidth <- 0.5
+    line_breaks <- 1
+  } else if (variable == "PAR") {
+    nombre_paleta = "PAR \n (umol s-1 m-2)"
+    paleta_color <- rev(c("#feb483", "#d31f2a", "#ffc000", "#27ab19", "#0db5e6", "#7139fe", "#d16cfa"))
+    line_binwidth <- 2
+    line_breaks <- 10
+  } else {
+    nombre_paleta = "Rampa de colores"
+    paleta_color <- rev(c("#feb483", "#d31f2a", "#ffc000", "#27ab19", "#0db5e6", "#7139fe", "#d16cfa"))
+    line_binwidth <- 2
+    line_breaks <- 20
+  }
+
+  data_bubble_g <- data_bubble |> 
+    mutate(variable_x = {{var_xb}},
+           variable_y =  {{var_yb}},
+           var_bubble = {{variable_bubble}})
+  
+  big_value <- filter(data_bubble_g, var_bubble >= 5000)
+  
+  data_seccion <- data_target |> 
+    mutate(variable_x = {{var_x}},
+           variable_y = {{var_y}}
+           ) |> 
+    dplyr::select(variable_x, variable_y, variable)
+  
+  data_mba <-
+    mba.surf(data_seccion[c("variable_x", "variable_y", variable)],
+             no.X = 500,
+             no.Y = 500,
+             extend = F)
+  
+  dimnames(data_mba$xyz.est$z) <-
+    list(data_mba$xyz.est$x, data_mba$xyz.est$y)
+  
+  data_mba <-
+    melt(
+      data_mba$xyz.est$z,
+      varnames = c('variable_x', 'variable_y'),
+      value.name = 'variable_seccion'
+    ) |> 
+    mutate(variable_seccion = round(variable_seccion, 1))
+  
+  #grafica de la seccion
+  ggplot(data = data_mba, aes(x = variable_x, y = variable_y)) +
+    geom_raster(aes(fill = variable_seccion)) +
+    geom_contour(
+      aes(z = variable_seccion),
+      binwidth = line_binwidth,
+      colour = "black",
+      alpha = 0.2
+    ) +
+    geom_contour(aes(z = variable_seccion), 
+                 breaks = line_breaks, 
+                 colour = "#f901ed") +
+    scale_fill_gradientn(colours = paleta_color) +
+    geom_point(data = data_bubble_g, 
+               aes(x = variable_x, 
+                   y = variable_y, 
+                   size = var_bubble),
+               alpha = 0.5) +
+    scale_size_continuous(range = c(1, 5)) +
+    geom_point(data = big_value, 
+               aes(x = variable_x, y = variable_y), 
+               color = "red", size = 0.8) +
+    coord_cartesian(expand = F) +
+    scale_y_reverse() +
+    labs(x = name_x, y = name_y, fill = nombre_paleta, size = name_size) +
+    guides(size = guide_legend(order = 1),
+           color = guide_legend(order = 2))
+
+}
+
+calcular_proporciones_poligonos <- function(data, poligono, 
+                                            target, variable){
+  data_summ_total <- data |> 
+    st_drop_geometry() |> 
+    group_by({{poligono}}) |> 
+    summarise(total_pol = sum({{variable}}, na.rm = TRUE),
+              .groups = "drop") |> 
+    rename(pol_target = {{poligono}})
+  
+  data_target_summ <- data |> 
+    st_drop_geometry() |> 
+    group_by({{poligono}}, {{target}}) |> 
+    summarise(total_pol_target = sum({{variable}}, na.rm = TRUE), 
+              .groups = "drop") |> 
+    rename(pol_target = {{poligono}})
+  
+  data_target_propor <- data_target_summ |> 
+    left_join(data_summ_total, by = c("pol_target" = "pol_target")) |> 
+    mutate(porcentaje = (total_pol_target * 100)/total_pol)
+  
+  
+  data_target_summ_wider <- data_target_summ |> 
+    pivot_wider(names_from = {{target}}, values_from = total_pol_target, values_fill = 0)
+  
+  data_target_summ_wider <- data_target_summ_wider |> 
+    left_join(data_summ_total, by = c("pol_target" = "pol_target")) 
+  
+  return(list(data_longer = data_target_propor, 
+              data_wider = data_target_summ_wider)
+         )
+  
+}
+
+
+commas <- function(x) {
+  str_flatten(x, collapse = ", ", last = " y ")
+}
+
+split_digit <- function(x) {
+  format(round(x,2), big.mark = ",", decimal.mark = ".", nsmall = 2) |> 
+    as.character()
+}
+
+raster_area_estudio <- function(dato_poligono, size_pixel){
+  
+  cuadricula_area_estudio <- expand.grid(x = seq(from = st_bbox(dato_poligono)[[1]]-1, 
+                                                 to = st_bbox(dato_poligono)[[3]]+1, 
+                                                 by = size_pixel),
+                                         y = seq(from = st_bbox(dato_poligono)[[2]]-1, 
+                                                 to = st_bbox(dato_poligono)[[4]]+1, 
+                                                 by = size_pixel)) 
+  
+  cuadricula_area_estudio_sf <- as.data.frame(cuadricula_area_estudio) |>  
+    dplyr::mutate(X = x, Y= y) |> 
+    st_as_sf(coords = c("x", "y"), crs = st_crs(dato_poligono)) |>  
+    vect() |> 
+    terra::intersect(vect(dato_poligono)) |> 
+    st_as_sf()
+  
+  poligono_bbox <- st_bbox(cuadricula_area_estudio_sf)
+  
+  raster_poligono <- rast(ncol = round((poligono_bbox[[3]] - poligono_bbox[[1]])/size_pixel), 
+                          nrow = round((poligono_bbox[[4]] - poligono_bbox[[2]])/size_pixel), 
+                          xmin = poligono_bbox[[1]], 
+                          xmax = poligono_bbox[[3]], 
+                          ymin = poligono_bbox[[2]], 
+                          ymax = poligono_bbox[[4]])
+  
+  crs(raster_poligono) <- crs(cuadricula_area_estudio_sf)
+  
+  return(list(grilla = cuadricula_area_estudio_sf, 
+              raster_base = raster_poligono))
+  
+}
+
+
+interpolar_spline <- function(datos_base, 
+                              raster_base_inter, 
+                              poligono_mask, 
+                              variable_interpolar){
+  
+  x = st_coordinates(datos_base)[,"X"]
+  y = st_coordinates(datos_base)[,"Y"]
+  df <- cbind(x,y) |>
+    as.data.frame() |> 
+    as.matrix()
+  
+  datos_interpolar <- datos_base |> 
+    st_drop_geometry() |> 
+    as.data.frame()
+  columna_interpolar <- as.numeric(datos_interpolar[, c(variable_interpolar)])
+  
+  #Formula spline 
+  formula_spline <- fields::Tps(df, columna_interpolar)
+  
+  spline <- interpolate(raster_base_inter, formula_spline) |> 
+    terra::crop(vect(poligono_mask)) |> 
+    terra::mask(vect(poligono_mask))  
+  
+  return(spline)
+  
+}
+
+rasterizar_gstat <- function(df_interpolado, base_raster, crs_sf){
+  raster_df <- rasterize(df_interpolado, base_raster, "var1.pred") |> 
+    terra::project(crs(crs_sf), method = "bilinear")
+}
+
+cv_kfolds <- function(data, variable_inter){
+  data_interpolar <- data
+  coords <- st_coordinates(data_interpolar)
+  data_interpolar$x <- coords[,1]
+  data_interpolar$y <- coords[,2]
+  
+  data_interpolar <- data_interpolar[, c("x", "y", variable_inter)]
+  colnames(data_interpolar) <- c("x", "y", "variable", "geometry")
+  
+  set.seed(123)
+  # Número de folds
+  k <- 5
+  folds <- caret::createFolds(data_interpolar$variable, k = k)
+  # Inicializar resultados
+  resultados <- data.frame(metodo = character(), observado = numeric(), 
+                           predicho = numeric(), error = numeric())
+  
+  # Fórmula
+  fml <- variable ~ 1
+  
+  for(j in 1:k) {
+    test_idx <- folds[[j]]
+    test <- data_interpolar[test_idx, ]
+    train <- data_interpolar[-test_idx, ]
+    
+    train_sp <- as_Spatial(train)
+    test_sp <- as_Spatial(test)
+    
+    # 1. IDW
+    idw_pred <- idw(fml, train_sp, test_sp, idp = 5)$var1.pred
+    resultados <- rbind(resultados, data.frame(metodo = "IDW", observado = test$variable, predicho = idw_pred, error = idw_pred - test$variable))
+    
+    # 2. Kriging
+    vgm_model <- variogram(fml, train_sp)
+    vgm_fit <- fit.variogram(vgm_model, model = vgm(c("Gau", "Exp", "Sph")))
+    krig_pred <- krige(fml, train_sp, test_sp, model = vgm_fit)$var1.pred
+    resultados <- rbind(resultados, data.frame(metodo = "Kriging", observado = test$variable, predicho = krig_pred, error = krig_pred - test$variable))
+    
+    # 3. TPS
+    tps_model <- Tps(coords[-test_idx, ], train$variable)
+    tps_pred <- predict(tps_model, coords[test_idx, , drop = FALSE])
+    resultados <- rbind(resultados, data.frame(metodo = "TPS", observado = test$variable, predicho = tps_pred, error = tps_pred - test$variable))
+  }
+  
+  resultados |> 
+    group_by(metodo) |> 
+    summarise(
+      RMSE = Metrics::rmse(observado, predicho),
+      MAE = Metrics::mae(observado, predicho),
+      Bias = mean(error)
+    ) |> arrange(RMSE) 
+  
+}
+
+cv_spatial_kfolds <- function(data, variable, raster_layers){
+  data_interpolar <- data
+  coords <- st_coordinates(data_interpolar)
+  data_interpolar$x <- coords[,1]
+  data_interpolar$y <- coords[,2]
+  
+  data_interpolar <- data_interpolar |> 
+  rename(variable = {{variable}})
+  set.seed(123)
+  # Número de folds
+  k <- 5
+  folds <- blockCV::cv_spatial(x = data_interpolar,
+                  column = "variable", # the response column (binary or multi-class)
+                  k = 5, # number of folds
+                  #size = 350000, # size of the blocks in metres
+                  r = raster_layers,
+                  selection = "systematic", # random blocks-to-fold
+                  iteration = 50) 
+  # Inicializar resultados
+  resultados <- data.frame(metodo = character(), observado = numeric(), 
+                           predicho = numeric(), error = numeric())
+  # Fórmula
+  fml <- variable ~ 1
+  
+  for (jj in 1:k) {
+    idx <- folds$folds_list[[jj]]
+    train_idx <- idx[1] |> unlist()
+    test_idx <- idx[2] |> unlist()
+    
+    test <- data_interpolar[test_idx, ]
+    train <- data_interpolar[train_idx, ]
+    
+    train_sp <- as_Spatial(train)
+    test_sp <- as_Spatial(test)
+    # 1. IDW
+    idw_pred <- idw(fml, train_sp, test_sp, idp = 5)$var1.pred
+    resultados <- rbind(resultados, data.frame(metodo = "IDW", observado = test$variable, predicho = idw_pred, error = idw_pred - test$variable))
+    
+    # 2. Kriging
+    vgm_model <- variogram(fml, train_sp)
+    vgm_fit <- fit.variogram(vgm_model, model = vgm(c("Gau", "Exp", "Sph")))
+    krig_pred <- krige(fml, train_sp, test_sp, model = vgm_fit)$var1.pred
+    resultados <- rbind(resultados, data.frame(metodo = "Kriging", observado = test$variable, predicho = krig_pred, error = krig_pred - test$variable))
+    
+    # 3. TPS
+    tps_model <- Tps(coords[-test_idx, ], train$variable)
+    tps_pred <- predict(tps_model, coords[test_idx, , drop = FALSE])
+    resultados <- rbind(resultados, data.frame(metodo = "TPS", observado = test$variable, predicho = tps_pred, error = tps_pred - test$variable))
+  
+}
+  
+  resultados |> 
+    group_by(metodo) |> 
+    summarise(
+      RMSE = Metrics::rmse(observado, predicho),
+      MAE = Metrics::mae(observado, predicho),
+      Bias = mean(error)
+    ) |> arrange(RMSE) 
+}
+
+procesar_pixeles <- function(x, p_1_a_2 = 0.1,  p_2_a_3 = 0.5, p_3_a_4 = 0.8, p_4 = 0.9) {
+  # Crear un vector de ceros del mismo tamaño que x
+  nuevos_valores <- rep(0, length(x))
+  
+  # Identificar los píxeles que no son NA
+  validos <- which(!is.na(x))
+  
+  # Si hay píxeles válidos, aplicar la lógica
+  if (length(validos) > 0) {
+    # 1. Asignar los valores originales a los píxeles >= 4
+    indices_pixeles_mayor_4 <- intersect(validos, which(x >= 4))
+    if (length(indices_pixeles_mayor_4) > 0) {
+      indices_aleatorios_mayor_4 <- sample(indices_pixeles_mayor_4, 
+                                       size = floor(length(indices_pixeles_mayor_4) * p_4))
+      nuevos_valores[indices_aleatorios_mayor_4] <- x[indices_aleatorios_mayor_4]
+    }
+    
+    # 2. Obtener un porcentaje aleatorio (dinámico) de los píxeles entre 3 y < 4
+    indices_3_a_4 <- intersect(validos, which(x >= 3 & x < 4))
+    if (length(indices_3_a_4) > 0) {
+      indices_aleatorios_3_4 <- sample(indices_3_a_4,
+                                       size = floor(length(indices_3_a_4) * p_3_a_4))
+      nuevos_valores[indices_aleatorios_3_4] <- x[indices_aleatorios_3_4]
+    }
+    
+    # 3. Obtener un porcentaje aleatorio (dinámico) de los píxeles entre 2 y < 3
+    indices_2_a_3 <- intersect(validos, which(x >= 2 & x < 3))
+    if (length(indices_2_a_3) > 0) {
+      indices_aleatorios_2_3 <- sample(indices_2_a_3, 
+                                       size = floor(length(indices_2_a_3) * p_2_a_3))
+      nuevos_valores[indices_aleatorios_2_3] <- x[indices_aleatorios_2_3]
+    }
+    
+    # 3. Obtener un porcentaje aleatorio (dinámico) de los píxeles menores a 2
+    indices_1_a_2 <- intersect(validos, which(x < 2))
+    if (length(indices_1_a_2) > 0) {
+      indices_aleatorios_1_2 <- sample(indices_1_a_2, 
+                                       size = floor(length(indices_1_a_2) * p_1_a_2))
+      nuevos_valores[indices_aleatorios_1_2] <- x[indices_aleatorios_1_2]
+    }
+  }
+  
+  # Asignar NA a los píxeles que eran NA originalmente
+  nuevos_valores[is.na(x)] <- NA
+  
+  return(nuevos_valores)
+}
+
+area_barrida <- function(data_survey, A_total_km2, column_cap) {
+
+  n <- nrow(data_survey)
+
+  # Biomasa por estación: captura × (área total / área barrida)  (Ec. 6)
+  data_survey <- data_survey |>
+    rename(captura_kg = {{column_cap}}) |> 
+    mutate(B_i = captura_kg * (A_total_km2 / ab_total_km2))
+
+  BT   <- sum(data_survey$B_i) / n      # promedio sobre estaciones → biomasa total (kg)
+
+  # Varianza (Ec. 7)
+  St2  <- var(data_survey$captura_kg)
+  VBT  <- (A_total_km2 / mean(data_survey$ab_total_km2))^2 * (St2 / n)
+  se   <- sqrt(VBT)
+
+  return(list(
+    metodo       = "Área barrida",
+    biomasa_kg   = BT,
+    biomasa_t    = BT / 1000,
+    se_kg        = se,
+    ic95_kg      = 1.96 * se,
+    ic95_t      = (1.96 * se)/1000
+  ))
+}
+
+```
+
+
+```{r}
+#| label: data-fotos-sargazo-meteo
+
+df_fotos_sargazo_nearest <- distancia_vecinos(df_fotos_sargazo, data_meteo)
+
+df_fotos_sargazo <- df_fotos_sargazo_nearest$datos_sf_point |> 
+  dplyr::select(fecha:sargassum_raft_type_highest, tipo, wind_direction_t, -wd) |> 
+  st_drop_geometry()
+
+```
+
+
+```{r}
+#| label: data-ctd-sf
+
+data_ctd_sf <- data_ctd  |>
+  dplyr::filter(Pressure >= 5 & Pressure <= 10) |> 
+  dplyr::group_by(Station) |>
+  summarise(
+    #pH = mean(pH),
+    oxigeno = mean(Oxygen),
+    Longitude = mean(Longitude),
+    Latitude = mean(Latitude),
+    .groups = "drop"
+  ) |>  
+  st_as_sf(coords=c("Longitude","Latitude"), crs = 4326) 
+
+data_ctd_sf_ccl  <- st_transform(data_ctd_sf, crs = crs_proj) %>%
+  mutate(X = st_coordinates(.)[,"X"],
+         Y = st_coordinates(.)[,"Y"]) 
+#write_sf(data_ctd_sf, "data_ctd_sf.gpkg")
+```
+
+```{r}
+#| label: data-cufes-loc-costa
+
+transecto_numeric_cufes <- data_cufes$transect |>  
+  unique() |>  
+  as.numeric() |> 
+  as.data.frame() |>  
+  arrange() |>  
+  na.omit()
+names(transecto_numeric_cufes) <- "transecto"
+
+transecto_numeric_cufes <- transecto_numeric_cufes |> 
+  mutate(transect = as.character(transecto))
+
+
+data_cufes$total_organismos_muestra <- 
+  rowSums(data_cufes[,24:length(data_cufes)], na.rm = TRUE)
+
+data_cufes <- data_cufes |>
+  mutate(transect = as.character(transect)) |> 
+  inner_join(dplyr::select(transecto_numeric_cufes, transect), by = c("transect" = "transect")) |> 
+  mutate(transect = case_when(as.numeric(transect) <= 9 ~ paste0(0, transect),
+                              .default = transect))
+
+data_cufes_sf <- data_cufes |>  
+  st_as_sf(coords = c("lon","lat"), crs = 4326)
+
+list_data_cufes_sf_loc <- distancia_vecinos(data_cufes_sf, localidades)
+list_data_cufes_sf_costa <- distancia_vecinos(data_cufes_sf, linea_costa)
+
+data_cufes_sf <- list_data_cufes_sf_loc$datos_sf_point |> 
+  rename(dist_km_loc = dist_km) |> 
+  cbind(rename(st_drop_geometry(dplyr::select(list_data_cufes_sf_costa$datos_sf_point, estado, dist_km)), 
+               dist_costa_km = dist_km, 
+               estado_costa = estado))
+
+data_cufes_sf_ccl <- data_cufes_sf |> 
+  st_transform(crs = 6362)
+
+write_sf(dplyr::select(data_cufes_sf, -c(x,y)), "../capas/output/data_cufes_sf.geojson")
+
+```
+
+
+```{r}
+#| label: datos-cufes-lineas-inicio-final
+
+data_cufes_sf_linea <- data.frame()
+
+for (ii in 1:nrow(data_cufes)) {
+  punto_inicio <- st_point(c(data_cufes$longitude_start[ii], 
+                             data_cufes$latitude_start[ii]))
+  punto_fin <- st_point(c(data_cufes$longitude_end[ii], 
+                          data_cufes$latitude_end[ii]))
+  
+  linea <- st_linestring(c(punto_inicio, punto_fin))
+  sf_linea <- st_sfc(linea) |> 
+    st_as_sf() |> 
+    mutate(id = ii)
+  
+  #st_geometry(sf_linea) <- "geometry"
+  sf_linea <- st_set_crs(sf_linea, 4326)
+  data_cufes_sf_linea <- rbind(data_cufes_sf_linea, 
+                            sf_linea)
+  
+}
+
+
+data_cufes_sf_linea <- cbind(data_cufes_sf_linea, 
+                          dplyr::select(data_cufes, no_sample, dist)
+                          ) |> 
+  rename(geometry = x)
+
+write_sf(data_cufes_sf_linea, "../capas/output/data_cufes_sf_linea.gpkg")
+```
+
+
+```{r}
+#| label: datos-cufes-especies-interes-comercial-tabla-resumen
+
+data_cufes_especies_interes_sf <- data_cufes  |>  
+  dplyr::select(no_sample, transect, tsm, sal, wind_speed,
+                wind_direction, huevos_de_peces:poliquetos) |> 
+  pivot_longer(cols = huevos_de_peces:poliquetos,
+               names_to = "especie_cufes",
+               values_to = "conteo") |> 
+  filter(conteo > 1) |> 
+  left_join(dplyr::select(data_cufes_sf, no_sample, nom_ent:urb_rur, 
+                          dist_km_loc:dist_costa_km), 
+            by = c("no_sample" = "no_sample")) |> 
+  st_as_sf()
+
+write_sf(data_cufes_especies_interes_sf, "../capas/output/data_cufes_especies_interes_sf.gpkg")
+```
+
+
+```{r}
+#| label: crear-poligono-area-estudio
+
+df_fotos_sargazo <- df_fotos_sargazo |> 
+  st_as_sf(coords = c("longitud", "latitud"), crs = 4326)
+
+data_area_estudio_sf <- rbind(dplyr::select(data_termo, date, time), 
+                 dplyr::select(data_meteo, date, time, geometry), 
+                 dplyr::select(rename(df_fotos_sargazo, date = fecha, time = hora_local), date, time))
+
+#date_filter <- max(data_nasc$date_time, na.rm = TRUE) + hours(2)
+#date_filter_min <- min(data_nasc$date_time, na.rm = TRUE) - hours(8)
+
+data_area_estudio_sf <- data_area_estudio_sf |> 
+  mutate(date_time = ymd_hms(paste(date, time))) #|> filter(date_time >= date_filter_min, date_time < date_filter)
+
+poligono <- concaveman::concaveman(data_area_estudio_sf, 
+                                   length_threshold = 0.8) |> 
+  terra::vect() |> 
+  terra::buffer(2000, quadsegs = 32) |> 
+  st_as_sf() |> 
+  st_make_valid()
+
+mexico_crop <- mexico |> 
+  st_crop(poligono) |> 
+  terra::vect() |> 
+  terra::buffer(500, quadsegs = 32) |> 
+  st_as_sf() |> 
+  st_make_valid()
+
+poligono <- poligono |> 
+  st_difference(st_union(mexico_crop)) |> 
+  st_make_valid()
+
+#write_sf(poligono, "../capas/vectores/Poligono_interpolar.gpkg")
+
+```
+
+
+
+```{r}
+#| label: data-transect
+
+obtener_min_max_time <- function(time_col) {
+  segundos <- period_to_seconds(time_col)
+  
+  min_seg <- min(segundos, na.rm = TRUE)
+  max_seg <- max(segundos, na.rm = TRUE)
+  
+  min_time <- seconds_to_period(min_seg)
+  max_time <- seconds_to_period(max_seg)
+  
+  return(list(min_time = min_time,
+              max_time = max_time))
+}
+
+df_fotos_sargazo <- df_fotos_sargazo |> 
+  mutate(date_time = dmy_hms(paste(fecha, hora_local)),
+         fecha = as.character(dmy(fecha)),
+         time = lubridate::hms(hora_local)
+         )
+
+min_fecha_foto <- min(df_fotos_sargazo$date_time)
+max_fecha_foto <- max(df_fotos_sargazo$date_time)
+
+transecto_min_max <- obtener_min_max_time(df_fotos_sargazo$time)
+
+data_meteo <- data_meteo |> 
+  mutate(date_time = ymd_hms(paste(date, time)),
+         time = lubridate::hms(time)
+         )
+
+data_meteo_transect <- data_meteo |> 
+  filter(date_time >= ymd_hms(paste(substr(min_fecha_foto, 1,10), "01:00:00")) & date_time <= ymd_hms(paste(substr(max_fecha_foto, 1,10), "23:00:00"))) |> 
+  filter(time >= hms("06:10:00") & time <= hms("19:16:00")) |> 
+  filter(time <= transecto_min_max$min_time | time >= transecto_min_max$max_time
+         ) |> 
+  st_transform(crs = 32616) %>% 
+  cbind(st_coordinates(.))
+
+df_fotos_sargazo_utm <- df_fotos_sargazo |> 
+  st_transform(crs = 32616) %>% 
+  cbind(st_coordinates(.))
+
+data_transectos <- rbind(select(data_meteo_transect, date_time, X, Y),
+                         select(df_fotos_sargazo_utm, date_time, X, Y)) |> 
+  mutate(fecha = substr(date_time, 1, 10)) |> 
+  arrange(date_time) |> 
+  st_as_sf()
+
+```
+
+
+
+```{r}
+library(spdep)
+library(h3jsr)
+
+df_fotos_sargazo_h3 <- df_fotos_sargazo %>%
+  mutate(h3 = point_to_cell(., res = 5))
+  
+  resumen <- df_fotos_sargazo_h3 |>
+    st_drop_geometry() |>
+    group_by(h3) |>
+    summarise(
+      conteo = n(),
+      tipo = sum(tipo), 
+      .groups = "drop"
+    )
+  
+  hex_sf <- cell_to_polygon(resumen$h3, simple = FALSE) |>
+    bind_cols(resumen |> select(-h3))
+  
+  
+  nb    <- poly2nb(hex_sf, queen = TRUE)
+  lw    <- nb2listw(nb, style = "W", zero.policy = TRUE)
+  
+  gi    <- localG(hex_sf$tipo, lw, zero.policy = TRUE)
+  hex_sf$gi_star <- as.numeric(gi)
+  
+fig_map_g <- ggplot() +
+  geom_sf(data = hex_sf,
+          aes(fill = gi_star), color = NA) +
+  scale_fill_gradient2(low = "blue", mid = "white", high = "red",
+                       midpoint = 0, name = "Gi*") 
+
+ggsave(plot = fig_map_g, filename = "../fig/fig_map_gi.png", width = 12, height = 10, units = "cm", dpi = 300)
+
+```
+```{r}
+hex_sf_utm_point <- hex_sf |> 
+  st_transform(crs = 32616) |> 
+  st_point_on_surface()
+
+nb1 <- knn2nb(knearneigh(hex_sf_utm_point, k = 1))
+dist1 <- nbdists(nb1, hex_sf_utm_point)
+
+nb <- dnearneigh(x = hex_sf_utm_point, d1 = 0, d2 = max(unlist(dist1)) )
+nbw <- nb2listw(nb, style = "B", zero.policy = TRUE)
+gmoran <- moran.test(hex_sf_utm_point$tipo, nbw,
+                     alternative = "two.sided")
+
+gmoranMC <- moran.mc(hex_sf_utm_point$tipo, nbw, nsim = 999, 
+                     alternative = "two.sided")
+
+```
+
+
+
+```{r}
+#| include: false
+lmoran <- localmoran(hex_sf_utm_point$tipo, nbw, alternative = "two.sided")
+
+hex_sf$LmI <- lmoran[, "Ii"] # local Moran's I
+hex_sf$LmZ <- lmoran[, "Z.Ii"] # z-scores
+# p-values corresponding to alternative greater
+hex_sf$Lmp <- lmoran[, "Pr(z != E(Ii))"]
+
+ggplot() +
+  geom_sf(data = hex_sf, aes(color = LmZ))
+
+hex_sf <- hex_sf |> 
+  mutate(moran_cat = cut(
+      LmZ,
+      breaks = c(-Inf, -1.96, 1.96, Inf),
+      labels = c("Negative SAC", "No SAC", "Positive SAC"),
+      include.lowest = TRUE)
+    )
+
+
+fig_map_lm <- ggplot(data = hex_sf) +
+  geom_sf(aes(fill = moran_cat), color = "grey50", size = 0.2) +
+  scale_fill_manual(
+    name = "Local Moran's I",
+    values = c("Negative SAC" = "blue", "No SAC" = "white", "Positive SAC" = "red"),
+    na.value = "grey80" # Color for any missing values
+  )
+
+ggsave(plot = fig_map_lm, filename = "../fig/fig_map_moran.png", width = 12, height = 10, units = "cm", dpi = 300)
+
+```
+
+
+```{r}
+#| include: false
+library(automap)
+
+model_semi <- autofitVariogram(tipo ~ 1, 
+                                df_fotos_sargazo_utm)
+
+png(filename = "../fig/semivariograma_tipologia.png", width = 12, height = 10, units = "cm", res = 300)
+par(cex = 0.1)
+plot(model_semi)
+dev.off()
+
+```
+
+
+```{r}
+#| label: estimar-proporcion-tipologias
+
+suppressWarnings({
+
+data_proporcion_tipologias <- data.frame()
+data_area_tipologias <- data.frame()
+transectos_tipologia_poli <- data.frame()
+transectos_tipologia_line <- data.frame()
+
+for (day_transect in unique(df_fotos_sargazo$fecha) ) {
+  
+  transecto <- data.frame()
+  
+  df_fotos_sargazo_dia <- df_fotos_sargazo |> 
+    st_transform(crs = 32616) |> 
+    filter(fecha == day_transect) %>%
+    cbind(st_coordinates(.)) |> 
+    mutate(radio = case_when(
+      tipo == 1 ~ 0.5,      
+      tipo == 2 ~ 1,    
+      tipo == 3 ~ 3,      
+      tipo == 4 ~ 10,    
+      tipo == 5 ~ 50,    
+      TRUE ~ 0
+    ))
+  
+  data_transectos_dia <- data_transectos |> 
+    filter(fecha == day_transect)
+  
+  no_fila <- nrow(data_transectos_dia)
+  
+  for (k in 1:nrow(data_transectos_dia)) {
+    punto_ini_b <- st_point(c(data_transectos_dia$X[k], 
+                              data_transectos_dia$Y[k]))
+    
+    if (k < no_fila) {
+      punto_fin_b <- st_point(c(data_transectos_dia$X[k+1], 
+                                data_transectos_dia$Y[k+1]))
+      
+    } else {
+      punto_fin_b <- st_point(c(data_transectos_dia$X[k], 
+                                data_transectos_dia$Y[k]))
+    }
+    
+    linea_b <- st_linestring(c(punto_ini_b, punto_fin_b))
+    sf_linea_b <- st_sfc(linea_b) |> 
+      st_as_sf() 
+    
+    sf_linea_b <- st_set_crs(sf_linea_b, crs(data_transectos_dia))
+    transecto <- rbind(transecto, 
+                       sf_linea_b)
+    
+  }
+  
+  st_geometry(transecto) <-  "geometry"
+  
+  transecto$fecha <- day_transect
+  
+  df_fotos_sargazo_dia_buffer <- st_buffer(df_fotos_sargazo_dia, 
+                                           dist = df_fotos_sargazo_dia$radio)
+  
+  df_fotos_sargazo_dia_buffer <- df_fotos_sargazo_dia_buffer |> 
+    arrange(tipo)
+  
+  # Eliminar solapamientos — cada tipo "ocupa" el espacio que queda libre
+  buffers_nosolap <- list()
+  
+  for (i in seq_len(nrow(df_fotos_sargazo_dia_buffer))) {
+    b <- df_fotos_sargazo_dia_buffer[i, ]
+    if (i == 1) {
+      buffers_nosolap[[i]] <- b
+    } else {
+      prev_union <- st_union(do.call(rbind, buffers_nosolap))
+      b_clean <- st_difference(b, prev_union)
+      buffers_nosolap[[i]] <- b_clean
+    }
+  }
+  
+  buffers_nosolap <- do.call(rbind, buffers_nosolap) %>%
+    mutate(area = as.numeric(st_area(.))
+           )
+  
+
+  inter_line <- 
+    terra::intersect(vect(transecto), vect(buffers_nosolap)) |> 
+    st_as_sf() %>%
+    mutate(longitud = st_length(.)) |> 
+    group_by(tipo) |> 
+    summarise(long_total = sum(longitud))
+  
+  long_total_transecto <- st_length(st_union(transecto))
+  
+  transecto_buffers <- st_buffer(st_union(transecto), dist = 200, 
+                                   endCapStyle = "ROUND", 
+                                   joinStyle = "ROUND") |> 
+    st_as_sf() |> 
+    mutate(fecha = day_transect)
+  
+  inter_line <- inter_line |> 
+    mutate(porcentaje = (as.numeric(long_total) / as.numeric(long_total_transecto)) * 100,
+           fecha = day_transect,
+           long_total_transecto = long_total_transecto)
+  
+  transectos_tipologia_line <- rbind(transectos_tipologia_line, transecto)
+  transectos_tipologia_poli <- rbind(transectos_tipologia_poli, transecto_buffers)
+  data_area_tipologias <- rbind(data_area_tipologias, buffers_nosolap)
+  data_proporcion_tipologias <- rbind(data_proporcion_tipologias, inter_line)
+}
+
+})
+
+data_proporcion_tipologias_summ <- data_proporcion_tipologias |> 
+  st_drop_geometry() |> 
+  group_by(tipo) |> 
+  summarise(porcentaje_total = round(mean(porcentaje), 3),
+            porcentaje_total_median = round(median(porcentaje), 3)
+            )
+
+write_sf(data_area_tipologias, "../capas/output/data_area_tipologias.gpkg")
+write_sf(transectos_tipologia_line, "../capas/output/transectos_tipologia_line.gpkg")
+write_sf(transectos_tipologia_poli, "../capas/output/transectos_tipologia_poli.gpkg")
+
+```
+
+
+
+```{r}
+#| label: area-captura-promedio
+
+poligono_utm <- poligono |> 
+  st_transform(crs = 32616) %>% 
+  #st_buffer(dist = -1700) %>%
+  mutate(area = st_area(.)/ 1e6)
+
+
+data_area_tipologias_summ_day <- data_area_tipologias |> 
+  st_drop_geometry() |> 
+  group_by(fecha) |> 
+  summarise(area_tipologia_km2 = sum(area)/1e6,
+            .groups = "drop")
+  
+  
+data_proporcion_tipologias_summ_day <- data_proporcion_tipologias |> 
+  st_drop_geometry() |> 
+  group_by(fecha) |> 
+  summarise(#porcentaje_total = round(mean(porcentaje), 3),
+            #porcentaje_total_median = round(median(porcentaje), 3),
+            #long_total_tipo = sum(long_total),
+            long_total_transecto = mean(long_total_transecto)
+            ) |> 
+  mutate(#porcentaje_transecto = (long_total_tipo*100)/long_total_transecto,
+         ab_total_km2 = (long_total_transecto * 200)/1e6
+         ) |> 
+  inner_join(data_area_tipologias_summ_day, by = "fecha")
+
+
+df_fotos_sargazo_kg <- distancia_vecinos(df_fotos_sargazo, 
+                  select(data_biologia_lancha_summ_sf,
+                         id, masa_total_humedo_lancha_kg,area_capturada_M2 ))$datos_sf_point |> 
+  select(-c(X,Y, id, x,y, id.1, dist_km)) |> 
+  st_drop_geometry() |> 
+  group_by(fecha) |> 
+  summarise(captura_kg_h = mean(masa_total_humedo_lancha_kg, na.rm = TRUE))
+
+
+data_proporcion_tipologias_summ_day <- data_proporcion_tipologias_summ_day |> 
+  inner_join(df_fotos_sargazo_kg, by = "fecha") |> 
+  mutate(captura_transecto = captura_kg_h * (area_tipologia_km2*1e6) )
+
+
+A_total_km2 <- as.numeric(poligono_utm$area)
+peso_prom_kg <- mean(data_proporcion_tipologias_summ_day$captura_transecto)
+
+```
+
+
+
+```{r}
+#| label: proporcion-tipologias-area
+
+data_area_tipologias_summ_day_tipo <- data_area_tipologias |> 
+  st_drop_geometry() |> 
+  group_by(fecha, tipo) |> 
+  summarise(area_tipologia_km2 = sum(area)/1e6,
+            .groups = "drop")
+
+data_proporcion_tipologias_summ_day_tipo <- data_proporcion_tipologias |> 
+  st_drop_geometry() |> 
+  group_by(fecha, tipo) |> 
+  summarise(#porcentaje_total = round(mean(porcentaje), 3),
+            #porcentaje_total_median = round(median(porcentaje), 3),
+            #long_total_tipo = sum(long_total),
+            long_total_transecto = mean(long_total_transecto), 
+            .groups = "drop"
+            ) |> 
+  mutate(#porcentaje_transecto = (long_total_tipo*100)/long_total_transecto,
+         area_barrida_km2 = (long_total_transecto * 200)/1e6
+         ) |> 
+  inner_join(data_area_tipologias_summ_day_tipo, by = c("fecha", "tipo")) |> 
+  mutate(porcentaje_tipo = (area_tipologia_km2 * 100)/area_barrida_km2 )
+
+data_proporcion_tipologias_summ_day_tipo2 <- data_proporcion_tipologias_summ_day_tipo |> 
+  mutate(tipo = if_else(tipo == 5, 4, tipo)) |> 
+  group_by(tipo) |> 
+  summarise(porcentaje_tipo = as.numeric(mean(porcentaje_tipo)))
+
+```
+
+
+
+```{r}
+#| label: tabla-area-estudio-sf
+
+area_estudio <- data.frame(Oeste = c(st_bbox(data_area_estudio_sf)[[1]], 
+                                   st_bbox(data_area_estudio_sf)[[1]], 
+                                   st_bbox(data_area_estudio_sf)[[3]], 
+                                   st_bbox(data_area_estudio_sf)[[3]]),
+                              Norte = c(st_bbox(data_area_estudio_sf)[[2]],
+                                      st_bbox(data_area_estudio_sf)[[4]],
+                                      st_bbox(data_area_estudio_sf)[[4]],
+                                      st_bbox(data_area_estudio_sf)[[2]])
+) 
+
+area_estudio_sf <- st_bbox(data_area_estudio_sf) |> 
+  st_as_sfc() 
+
+region_area_estudio <- regiones_marinas |>
+  st_crop(area_estudio_sf) |> 
+  terra::vect() |> 
+  terra::intersect(terra::vect(poligono)) |> 
+  st_as_sf() %>% 
+  mutate(area = as.numeric(st_area(.))/(1000000)) |> 
+  slice_max(area)
+
+colindancia_costa <- linea_costa |> 
+  st_intersection(st_convex_hull(st_union(data_area_estudio_sf))) |> 
+  st_drop_geometry() |> 
+  na.omit() |> 
+  unique()
+
+eje_x_map <- abs(st_bbox(area_estudio_sf)[[3]] - st_bbox(area_estudio_sf)[[1]])
+
+sep_lon <- cut(eje_x_map, 
+               breaks = c(-Inf, 1, 2, 5, 8, 11, 14, 17, 20, Inf), 
+               labels = c(0.5, 1, 2, 3, 4, 5, 6, 7, 10), 
+               right = TRUE) 
+
+sep_lon <- as.numeric(as.character(sep_lon))
+
+if(is.null(pixel_resolution) == T) { 
+  pixel_resolution <- round(as.numeric(0.0791*sqrt(st_area(poligono)/nrow(data_termo))))
+  }
+
+
+```
+
+```{r}
+#| label: raster-base-interpolar
+
+raster_base <- raster_area_estudio(st_transform(poligono, crs = 6362) , pixel_resolution)
+```
+
+
+```{r}
+#| label: make-poligon-cluster
+
+poligonos_lancha <- terra::voronoi(terra::vect(data_biologia_lancha_summ_sf)) |> 
+  terra::intersect(terra::vect(poligono)) |> 
+  terra::erase(terra::vect(mexico_poligono)) |>  
+  terra::erase(terra::vect(mexico)) |>  
+  st_as_sf() 
+
+```
+
+
+
+```{r}
+#| label: batimetria-df
+
+batimetria <- rast("../../../batimetria/batimetria_mask.tif") |> 
+  crop(vect(st_buffer(area_estudio_sf, dist = 5556))) |> 
+  abs()
+names(batimetria) <- "mdb"
+
+if(sep_lon == 0.5) {
+  batimetria_map <- batimetria |> 
+  terra::aggregate(fact = 2, fun = mean) |> 
+  as.data.frame(xy = TRUE) 
+} else if(sep_lon == 1) {
+  batimetria_map <- batimetria |> 
+  terra::aggregate(fact = 3, fun = mean) |> 
+  as.data.frame(xy = TRUE) 
+} else if(sep_lon == 2) {
+  batimetria_map <- batimetria |> 
+  terra::aggregate(fact = 5, fun = mean) |> 
+  as.data.frame(xy = TRUE) 
+} else if(sep_lon >= 3) {
+  batimetria_map <- batimetria |> 
+  terra::aggregate(fact = 9, fun = mean) |> 
+  as.data.frame(xy = TRUE)
+} 
+
+colnames(batimetria_map) <- c("x", "y", "z")
+batimetria_map <- dplyr::filter(batimetria_map, z <0)
+
+```
+
+```{r}
+#| label: load-sargazo-clima
+
+stack_clima_sargazo <- rast("../capas/stack_climatologia_sargazo.tif") |> 
+  crop(vect(st_buffer(area_estudio_sf, dist = 5556)))
+  
+```
+
+
+```{r}
+#| label: definir-region-area-estudio
+
+
+la_region <- c("Costa Occidental de la Península de Baja California", "Costa Occidental de América Central", "Costa Oriental de América Central")
+en_la_region <- c("Internacional del Pacífico", "Internacional del Atlántico")
+
+if(region_area_estudio$region %in% la_region) {
+  nombre_region <- paste("en la", region_area_estudio$region)
+} else if(region_area_estudio$region %in% en_la_region){
+  nombre_region <- paste("en la zona", region_area_estudio$region)
+} else {
+  nombre_region <- paste("en el", region_area_estudio$region)
+}
+
+```
+
+
+```{r}
+#| label: estacion-year
+
+if (exists("data_termo")) {
+  data_date <- unique(data_termo$date) |> 
+    as.data.frame()
+  colnames(data_date) <- "date"
+  data_date <- data_date |> 
+    mutate(estacion_year = map_chr(.x = date, .f = asignar_estacion))
+  
+} else if(exists("data_meteo")){
+  data_date <- unique(data_meteo$date) |> 
+    as.data.frame()
+  colnames(data_date) <- "date"
+  data_date <- data_date |> 
+    mutate(date = dmy(date), 
+           estacion_year = map_chr(.x = date, .f = asignar_estacion))
+} else {
+  data_date <- unique(data_nasc_nm$date) |> 
+    as.data.frame() 
+  colnames(data_date) <- "date"
+  data_date <- data_date |> 
+    mutate(date = dmy(date), 
+           estacion_year = map_chr(.x = date, .f = asignar_estacion))
+}
+
+data_date_summ <- data_date |> 
+  group_by(estacion_year) |> 
+  summarise(n = n()) |> 
+  slice_max(n)
+
+inicio <- data_date$date[1]
+fin <- data_date$date[nrow(data_date)]
+
+
+if (data_date_summ$estacion_year == "primavera") {
+  estacion_year_desc <- "a la primavera"
+  estacion_descr_text <- "durante la primavera"
+} else {
+  estacion_year_desc <- paste("al", data_date_summ$estacion_year)
+  estacion_descr_text <- paste("durante el ", data_date_summ$estacion_year)
+}
+
+pie_fig <- paste0(nombre_region, ", ", data_date_summ$estacion_year, " de ", year(inicio), ", crucero ", crucero)
+
+```
+
+
+```{r}
+#| label: datos-indices-climaticos
+invisible(
+  '
+oni <- read.table("https://origin.cpc.ncep.noaa.gov/products/analysis_monitoring/ensostuff/detrend.nino34.ascii.txt", header = T) |> 
+  mutate(color_oni = case_when(ANOM <= 0 ~ "Fase negativa",
+                               ANOM >= 0 ~ "Fase positiva"),
+         Date = ym(paste(YR, MON))) |> 
+  dplyr::filter(YR >= year(fin) -5)
+  '
+)
+```
+
+
+```{r}
+#| label: fuente-datos-surgencias
+
+start_date <- ymd(substr(inicio, 1,10))
+end_date <- ymd(substr(fin, 1,10)) + day(1)
+periodo_max <- ymd(substr(fin, 1,10)) + day(30)
+
+```
+
+
+```{r}
+#| label: correccion-datos-lances
+
+list_data_fotos_sargazo_sf_loc <- distancia_vecinos(df_fotos_sargazo, localidades)
+list_data_fotos_sargazo_sf_costa <- distancia_vecinos(df_fotos_sargazo, linea_costa)
+
+data_fotos_sargazo_sf_dist_loc_costa <- list_data_fotos_sargazo_sf_loc$datos_sf_point |> 
+  rename(dist_km_loc = dist_km) |> 
+  cbind(rename(st_drop_geometry(dplyr::select(list_data_fotos_sargazo_sf_costa$datos_sf_point, estado, dist_km)), 
+               dist_costa_km = dist_km, estado_costa = estado))
+
+```
+
+
+```{r}
+#| label: jamo-loc-costa
+
+list_jamo_loc <- distancia_vecinos(df_jamo, localidades)
+list_jamo_costa <- distancia_vecinos(df_jamo, linea_costa)
+
+
+data_jamo_loc_costa <- list_jamo_loc$datos_sf_point |> 
+  rename(dist_km_loc = dist_km) |> 
+  cbind(rename(st_drop_geometry(dplyr::select(list_jamo_costa$datos_sf_point,
+                                              estado, dist_km)),
+ dist_costa_km = dist_km, estado_costa = estado)
+ )
+
+#data_jamo_loc_costa_orden <- data_jamo_loc_costa |> st_drop_geometry() |> arrange(desc()) 
+
+```
+
+
+
+```{r}
+#| label: lancha-loc-costa
+
+list_lancha_summ_sf_loc <- distancia_vecinos(data_biologia_lancha_summ_sf, localidades)
+list_lancha_summ_sf_costa <- distancia_vecinos(data_biologia_lancha_summ_sf, linea_costa)
+
+
+data_biologia_lancha_summ_sf <- list_lancha_summ_sf_loc$datos_sf_point |> 
+  rename(dist_km_loc = dist_km, xx = x, yy = y) |> 
+  cbind(rename(st_drop_geometry(dplyr::select(list_lancha_summ_sf_costa$datos_sf_point,
+                                              estado, dist_km)),
+ dist_costa_km = dist_km, estado_costa = estado)
+ )
+write_sf(data_biologia_lancha_summ_sf, paste0("../capas/output/data_biologia_lancha_summ_sf_",parse_number(crucero),".gpkg"))
+```
+
+
+```{r}
+#| label: calcular-estadisticas-tipo-sargazo
+
+tbl_fotos_sargazo_summ <- data_fotos_sargazo_sf_dist_loc_costa |> 
+  #mutate(especie = "Biomasa") |> 
+  st_drop_geometry() |> 
+  group_by(sargassum_raft_type_highest) |> 
+  summarise(`Obs.` = n(),
+            `Mín.` = round(min(tipo, na.rm = TRUE), 2),
+            `Q1` = round(quantile(tipo, 0.25), 2),
+            Media = round(mean(tipo, na.rm = TRUE),2),
+            Mediana = round(median(tipo, na.rm = TRUE),2),
+            Varianza = round(var(tipo, na.rm = TRUE),2),
+            SD = round(sd(tipo, na.rm = TRUE),2),
+            Q3 = round(quantile(tipo, 0.75), 2),
+            `Máx.` = round(max(tipo, na.rm = TRUE)),
+            `Asimetría` = round(psych::skew(tipo),2),
+            Curtosis = round(psych::kurtosi(tipo),2),
+            .groups = "drop"
+            ) 
+
+```
+
+
+```{r}
+#| label: modelamiento-espacial
+#| include: false
+
+dist_costa <- rast("../../../../vectores/distance_from_shore_zee_mx.tif") |>
+  crop(terra::vect(poligono), mask = TRUE) |> 
+  terra::resample(stack_var[[1]],  method = "bilinear")
+names(dist_costa) <- "dist_costa"
+
+mdb <- batimetria |> 
+  crop(poligono, mask = TRUE) |> 
+  project(terra::crs(vect(data_ctd_sf_ccl)))
+
+geomormetria_marina <- mdb |>
+  terrain(v = c("slope"), unit = 'degrees') |> 
+  project(terra::crs(vect(data_area_estudio_sf))) |>
+  mask(vect(poligono)) |> 
+  terra::resample(stack_var[[1]],  method = "bilinear")
+
+mdb <- mdb |>  
+  project(terra::crs(vect(data_area_estudio_sf))) |>
+  mask(vect(poligono)) |> 
+  terra::resample(stack_var[[1]],  method = "bilinear")
+
+stack_variables <- c(stack_var, dist_costa, geomormetria_marina, mdb)
+
+base_ogc <- raster::raster(stack_variables[[1]])
+
+ogc_variables <- OGC::makeOGC(base_ogc, num_coord) |>
+  rast()
+
+rm(base_ogc)
+
+stack_variables_ogc <- c(stack_variables, ogc_variables)
+
+#Extraer datos de las variables
+data_fotos_sargazo_sf_var <- cbind(data_fotos_sargazo_sf_dist_loc_costa,
+  terra::extract(stack_variables_ogc,
+                 vect(data_fotos_sargazo_sf_dist_loc_costa), df = TRUE)
+  )
+
+data_fotos_sargazo_sf_mod <- data_fotos_sargazo_sf_var |> 
+  dplyr::select(tipo, names(stack_variables_ogc)[1]:names(ogc_variables)[num_coord]) |>
+  st_drop_geometry() |> 
+  na.omit()
+
+# Validacion cruzada
+
+set_seed_cruise <- as.numeric(str_remove_all(crucero, "JCFINP"))
+
+set.seed(set_seed_cruise)
+
+if (nchar(names(ogc_variables)[num_coord]) <= 6) {
+  coord_x <- "pi0.00"
+  coord_y <- "pi0.50"
+} else {
+  coord_x <- "pi0.000"
+  coord_y <- "pi0.500"
+}
+
+data_fotos_sargazo_sf_mod <- na.omit(data_fotos_sargazo_sf_mod)
+# Crear el task (tarea) de la regresion y especificar que son datos espaciales
+task <- mlr3spatiotempcv::TaskRegrST$new(
+  id = "tipo_predict",
+  backend = mlr3::as_data_backend(data_fotos_sargazo_sf_mod),
+  target = "tipo",
+  coordinate_names = c(coord_x, coord_y),
+  coords_as_features = TRUE,
+  crs = "EPSG:4326"
+)
+
+# Crear el learner (entrenameinto) algoritmo o modelo RF de regresion
+lrn_rf <- mlr3::lrn("regr.ranger", predict_type = "response", 
+                    importance = "impurity")
+
+# Definen los límites exteriores de los hiperparámetros seleccionados aleatoriamente
+search_space = paradox::ps(
+  mtry = paradox::p_int(lower = 1, upper = ncol(task$data()) - 1),
+  sample.fraction = paradox::p_dbl(lower = 0.2, upper = 0.9),
+  min.node.size = paradox::p_int(lower = 1, upper = 10),
+  num.trees = paradox::p_int(lower = 50, upper = 1000)
+)
+
+# Tunear el modelo de acuerdo a los hiperparamtros
+autotuner_rf = mlr3tuning::AutoTuner$new(
+  learner = lrn_rf,
+  resampling = mlr3::rsmp("repeated_spcv_coords", folds = n_folds[[1]], repeats = n_repeats[[1]]), # spatial partitioning
+  measure = mlr3::msr("regr.rmse"), # performance measure
+  terminator = mlr3tuning::trm("evals", n_evals = n_evals_iteration), # specify 50 iterations
+  search_space = search_space, # predefined hyperparameter search space
+  tuner = mlr3tuning::tnr("random_search") # specify random search
+)
+
+# Hiperparametros
+
+autotuner_rf$train(task)
+
+hiperpara_rf <- autotuner_rf$tuning_result
+
+vi_df <- autotuner_rf$importance() |> 
+  as.data.frame() %>% 
+  mutate(variable = row.names(.))
+
+colnames(vi_df) <- c("vi", "variable")
+vi_df <- vi_df |>   
+  dplyr::arrange(desc(vi)) |> 
+  mutate(vi_porcentaje = round((vi * 100)/sum(vi),1)) |> 
+  dplyr::select(variable, vi, vi_porcentaje)
+
+#ggsave(plot = gvi, filename = 'fig/VI_RF_base_cps_cors.png', units = 'cm', width = 7, height =  6.5, dpi = 300)
+#write.csv(vi_df, "datos/vi_df_cps_base_cors.csv", row.names = F)
+
+
+#Variables_stack_ogc <- raster::stack(Variables_stack_ogc)
+
+# Prediccion con terra 
+#datos_pred_base_original <- autotuner_rf$predict(task)
+#plot(datos_pred_base_original$data$truth, datos_pred_base_original$data$response)
+#cor(datos_pred_base_original$data$truth, datos_pred_base_original$data$response)
+pred = terra::predict(raster::stack(stack_variables_ogc), model = autotuner_rf, fun = predict)
+
+#saveRDS(autotuner_rf, "datos/RF_OGC_nasc_cps_base.rds")
+writeRaster(pred,filename = paste0("../capas/rf_prediction_",tolower(crucero), ".tif"), overwrite = TRUE)
+
+```
+
+
+```{r}
+#| label: data-nasc-nm-loc-costa-var-longer
+
+tbl_hiperparametros <- tibble(mtry = hiperpara_rf$mtry,
+                              sample.fraction = round(hiperpara_rf$sample.fraction, 3),
+                              min.node.size = hiperpara_rf$min.node.size,
+                              num.trees = hiperpara_rf$num.trees,
+                              RMSE = round(hiperpara_rf$regr.rmse,2))
+
+row.names(vi_df) <- NULL
+
+vi_df <- left_join(vi_df, tbl_variables_ambientales, 
+                   by = c("variable" = "Acrónimo")
+                   ) 
+
+vi_df_desc <- vi_df |> 
+  filter(Variable != "OGC") |> 
+  filter(Variable != "Longitud") |> 
+  filter(Variable != "Latitud")
+
+df_var1 <- data_fotos_sargazo_sf_var[, top_n(vi_df_desc, 4, vi_porcentaje)$variable] |> 
+  st_drop_geometry()
+
+data_fotos_sargazo_sf_var_longer <- data_fotos_sargazo_sf_var |> 
+  st_drop_geometry() |> 
+  mutate(mdb = case_when(mdb < 13 ~ 13, .default = mdb)
+         ) |> 
+  dplyr::select(tipo) |> 
+  cbind(df_var1) |> 
+  pivot_longer(cols = colnames(df_var1), names_to = "Variable")
+
+rm(df_var1)
+rm(vi_df_desc)
+
+tbl_fotos_sargazo_loc_costa_var_rf <- data_fotos_sargazo_sf_var_longer |> 
+  dplyr::filter(tipo > 0) |> 
+  group_by(Variable) |> 
+  summarise(`Obs.` = n(),
+            `Mín.` = round(min(value, na.rm = TRUE), 2),
+            `Q1` = round(quantile(value, 0.25, na.rm = TRUE), 2),
+            Media = round(mean(value, na.rm = TRUE),2),
+            Mediana = round(median(value, na.rm = TRUE),2),
+            Varianza = round(var(value, na.rm = TRUE),2),
+            SD = round(sd(value, na.rm = TRUE),2),
+            Q3 = round(quantile(value, 0.75, na.rm = TRUE), 2),
+            `Máx.` = round(max(value, na.rm = TRUE)),
+            `Asimetría` = round(psych::skew(value),2),
+            Curtosis = round(psych::kurtosi(value),2),
+            .groups = "drop") |> 
+  dplyr::select(-Varianza) |> 
+  dplyr::filter(Obs. > 5) |> 
+  #rename(Especie = especie) |> 
+  mutate(condicion_asimetria = case_when(Asimetría == 0 ~ "normal",
+                                         Asimetría < 0 ~ "sesgada a la derecha",
+                                         Asimetría > 0 ~ "sesgada a la izquierda"),
+         condicion_curtosis = case_when(Curtosis == 0 ~ "mesocúrtica (gaussiana)",
+                                        Curtosis < 0 ~ "platicúrtica",
+                                        Curtosis > 0 ~ "leptocúrtica")
+         )
+
+```
+
+
+```{r}
+#| label: enfa-sum_nasc-variables-superficiales
+
+crear_enfa <- function(data, col_target) {
+  
+  data_enfa <- data |> 
+  st_drop_geometry() |> 
+  mutate(var_target = {{ col_target }}) |> 
+  mutate(var_target = if_else(var_target > 0,1,0)) |> 
+  na.omit() 
+  
+ target <- data_enfa |> 
+  st_drop_geometry() |>  
+  dplyr::select(var_target) |> 
+  pull()
+ 
+ pc <- dudi.pca(dplyr::select(data_enfa, 
+                             -var_target), 
+               scannf = FALSE, 
+               scale = TRUE)
+ enfa_mod <- enfa(pc, target,
+              scannf = FALSE)
+ return(enfa_mod)
+}
+
+data_fotos_sargazo_sf_var_enfa <- data_fotos_sargazo_sf_var |> 
+  st_drop_geometry() |> 
+  rename(lon = X, lat = Y) |> 
+  dplyr::select(tipo, lon, lat, oxi:mdb) 
+
+enfa_superficial <- crear_enfa(data_fotos_sargazo_sf_var_enfa, tipo)
+
+
+tbl_enfa_superficial <- data.frame(Marginalidad = round(enfa_superficial$m, 2),
+                               `Especialización` = enfa_superficial$s |> sum() |> round(2)
+                               )
+
+tbl_enfa_superficial <- tbl_enfa_superficial |>
+  arrange(Marginalidad) 
+tbl_enfa_superficial_descr <- tbl_enfa_superficial |>
+      mutate(descripcion_margi = case_when(Marginalidad < 1 ~ "La marginalidad fue menor a uno (1) lo que indica que los peces ocupan gran parte del área de estudio ",
+                                           .default = "La marginalidad fue mayor a uno (1) lo que indica que los peces solo ocupaban una parte del área de estudio "))
+
+```
+
+
+
+```{r}
+#| label: periodo-estudio
+
+if (format(ymd(inicio), "%B") == format(ymd(fin), "%B")) {
+  periodo_estudio <- paste0("se llevó a cabo del ", day(ymd(inicio)), " al ", day(ymd(fin)), " de ", format(ymd(fin), "%B"), " de ", format(ymd(fin), "%Y"))
+  periodo_estudio_entre <- paste0("entre el ", day(ymd(inicio)), " al ", day(ymd(fin)), " de ", format(ymd(fin), "%B"), " de ", format(ymd(fin), "%Y"))
+} else {
+  periodo_estudio <- paste0("se llevó a cabo del ", day(ymd(inicio)), " de ", format(ymd(inicio), "%B"),  " al ", day(ymd(fin)), " de ", format(ymd(fin), "%B"), " de ", format(ymd(fin), "%Y"))
+  periodo_estudio_entre <- paste0("entre el ", day(ymd(inicio)), " de ", format(ymd(inicio), "%B"),  " al ", day(ymd(fin)), " de ", format(ymd(fin), "%B"), " de ", format(ymd(fin), "%Y"))
+}
+
+```
+
+
+## Introducción
+{{< include 01_Introduccion.qmd >}}
+
+## Materiales y Métodos
+{{< include 02_MaterialesMetodos.qmd >}}
+
+## Resultados
+
+
+```{r}
+#| label: tbl-area-estudio
+#| tbl-cap: !expr paste0("Coordenadas de los vértices extremos del área de estudio ", pie_fig)
+
+#kbl(area_estudio, align = "c", digits = 3, booktabs = T) |> kable_styling(font_size = 9)
+
+```
+
+#### Observación y registro de la tipología de las balsas de sargazo *in situ*
+
+En total, se registraron `r nrow(data_fotos_sargazo_sf_dist_loc_costa)` fotografías de las cuales corresponden a los tipos `r commas(tbl_fotos_sargazo_summ$sargassum_raft_type_highest)` con un total de `r commas(tbl_fotos_sargazo_summ$Obs.)` respectivamente. La prueba de normalidad *Kolmogorov-Smirnov* (alpha de 0.05) mostró que los datos no presentaron una distribución gaussiana. En la siguiente figura [-@fig-hist-normal] se presenta la gráfica de la distribución de las fotos georrefenciadas. Durante el muestreo se observó que el tamaño de las agregaciones varía desde cm hasta decenas de kilómetros. Las balsas lineales de tipo II dominaron las cuales su longitud corresponden a decenas de kilómetros de largo.
+
+```{r}
+#| label: tbl-datos-nasc-ecointegracion-summary
+#| tbl-cap: !expr paste0("Descriptores estadísticos de la tipología de sargazo ", pie_fig)
+#| include: false
+
+kbl(tbl_fotos_sargazo_summ, booktabs = T) |> 
+  kable_styling(font_size = 7)
+
+write.csv(tbl_fotos_sargazo_summ, "../datos/output/tbl_fotos_sargazo_summ.csv", row.names = F)
+```
+
+
+```{r}
+#| label: fig-hist-normal
+#| fig-cap: !expr paste0("Distribución de la tipología de las balsas de sargazo ", pie_fig)
+#| fig-width: 1.968504
+#| fig-height: 1.574803
+
+hist_tipologia <- ggplot(data = data_fotos_sargazo_sf_dist_loc_costa,
+       aes(x = sargassum_raft_type_highest)) +
+  geom_bar(width = 0.3) +
+  labs(x = "Tipología", 
+                       y = "Frecuencia") +
+  #facet_wrap(~especie) + 
+  theme_plot_main(
+                  )
+
+hist_tipologia 
+
+ggsave(plot = hist_tipologia, filename = "../fig/hist_tipologia.png", 
+       width = 5, height = 4, units = "cm", dpi = 400 )
+
+```
+
+
+```{r}
+#| label: tbl-prueba-normalidad-tipo
+
+shapiro_test <- shapiro.test(data_fotos_sargazo_sf_dist_loc_costa$tipo)
+Kolmogorov_Smirnov_test <- nortest::lillie.test(data_fotos_sargazo_sf_dist_loc_costa$tipo)
+
+if (shapiro_test$p.value <= 0.05) {
+  resultado_s.t = "No-normalidad"
+} else {
+  resultado_s.t = "Normalidad"
+} 
+
+if (Kolmogorov_Smirnov_test$p.value <= 0.05) {
+  resultado_k.s.t = "No-normalidad"
+} else {
+  resultado_k.s.t = "Normalidad"
+} 
+
+tbl_prueba_normalidad <- tibble(Pueba = c("Kolmogorov-Smirnov"),
+                                     `P-valor` = c(as.character(Kolmogorov_Smirnov_test$p.value)),
+                                     Alpha = c( 0.05),
+                                     Resultado = c(resultado_k.s.t)) 
+
+```
+
+
+##### Variables ecogeográficas para la predicción espacial de la tipología desargazo pelágico
+
+La correlación de *Spearman* de la tipología de las balsas de sargazo y las variables ambientales y geográficas se realizó con el objetivo de observar la relación lineal entre ellas. La tipología mostró una correlación lineal entre muy baja y nula con las covariables. Sin embargo, la más alta fue con la profundidad de la oxiclina (z_oxiclina)  y termoclina (z_termo, 0.2) así como con las coordenadas geográficas (0.2), mientras que una correlación negativa con la latitud (pi0.50, -0.2).
+
+
+```{r}
+#| label: fig-matriz-corr-spearman
+#| fig-cap: !expr paste0("Matriz de correlación de spearman de la tipología de las balsas de sargazo y de las variables ambientales ", pie_fig)
+#| fig-width: 4.724409
+#| fig-height: 4.724409
+
+correlacion <- round(cor(rename(data_fotos_sargazo_sf_mod, Tipología = "tipo"), method = "spearman"), 1)
+
+png(filename = "../fig/fig-matriz-corr-spearman.png", width = 12, height = 12, units = "cm", res = 500)
+corrplot::corrplot(correlacion, method="number", type="upper", number.cex = 0.5, tl.cex = 0.5, cl.cex = 0.5)
+dev.off()
+
+```
+
+
+#### Modelamiento espacial
+
+
+```{r}
+#| label: spatial-cv
+#| include: false
+
+tbl_spatial_cv <- cv_spatial_kfolds(data_fotos_sargazo_sf_dist_loc_costa, 
+                                    "tipo", stack_variables_ogc)
+
+```
+
+
+```{r}
+#| label: interpolacion
+#| include: false
+
+Map.idw <- gstat::idw(tipo ~ 1, st_transform(data_fotos_sargazo_sf_dist_loc_costa, crs = 6362), 
+                      newdata = raster_base$grilla, idp = 2.0)
+
+rast_idw  <- rasterizar_gstat(Map.idw,
+                              raster_base$raster_base, 
+                              poligono)
+names(rast_idw) <- "layer"
+relleno <- focal(rast_idw, w = 3, fun = "mean", na.policy = "only")
+rast_idw[is.na(rast_idw)] <- relleno[is.na(rast_idw)]
+
+writeRaster(rast_idw, "../capas/tipologia_sargazo_idw.tif", overwrite = TRUE)
+
+```
+
+
+```{r}
+#| label: spatial-cv-kg
+#| include: false
+
+tbl_cv <- cv_kfolds(data_biologia_lancha_summ_sf, "masa_total_seco_lancha_kg")
+
+semivariogram_peso <- automap::autofitVariogram(masa_total_seco_lancha_kg ~ 1, st_transform(data_biologia_lancha_summ_sf, crs = 6362))
+
+vgm_normal <- gstat::variogram(masa_total_seco_lancha_kg ~ 1, 
+                               data = st_transform(data_biologia_lancha_summ_sf, crs = 6362), 
+                               cutoff = 100000) 
+
+v_nugget = 0
+v_range = 120000
+mod_vgm_normal <- gstat::fit.variogram(vgm_normal, 
+                                       model = gstat::vgm(sill = 500, c("Sph", "Gau","Nug", "Exp"), 
+                                                          range = v_range, 
+                                                          nugget = v_nugget), 
+                                       fit.sills = 1000)
+
+
+Kriging_predic <- gstat::krige(masa_total_seco_lancha_kg ~ 1, 
+                               st_transform(data_biologia_lancha_summ_sf, crs = 6362), 
+                               raster_base$grilla, 
+                               model = mod_vgm_normal)
+
+interpolacion_kg_sargazo  <- rasterizar_gstat(Kriging_predic,
+                                      raster_base$raster_base, 
+                                      poligono)
+names(interpolacion_kg_sargazo) <- "layer"
+relleno <- focal(interpolacion_kg_sargazo, w = 3, fun = "mean", na.policy = "only")
+interpolacion_kg_sargazo[is.na(interpolacion_kg_sargazo)] <- relleno[is.na(interpolacion_kg_sargazo)]
+
+round((mod_vgm_normal$psill[1] * 100)/(mod_vgm_normal$psill[1] + mod_vgm_normal$psill[2]))
+
+writeRaster(interpolacion_kg_sargazo, "../capas/interpolacion_kg_sargazo.tif", overwrite = TRUE)
+
+```
+
+La validación cruzada espacial para la predicción de la tipología de las balsas de sargazo mostró que el algoritmo RF arrojó un RMSE de `r tbl_hiperparametros$RMSE` mientras que el método `r tbl_spatial_cv$metodo[1]` fue de `r round(tbl_spatial_cv$RMSE[1], 1)`. Por otro lado, la validación cruzada para la interpolación de los kilogramos de peso húmedo del sargazo holopelágico mostró que el método `r tbl_cv$metodo[1]` arrojó el RMSE más bajo `r  round(tbl_cv$RMSE[1], 1)`. El variograma presentó un rango de 125 km.
+
+La predicción espacial de la tipología de las balsas de sargazo se realizó mediante el algoritmo RF debido a su distribución no gaussiana (@fig-hist-normal) de la variable respuesta y de los predictores `r nombre_region` `r estacion_descr_text` de `r year(inicio)`. Los hiperparámetros ajustados mediante la validación cruzada espacial y que se utilizaron para construir el algoritmo RF se muestran en la @tbl-hiperparametros-rf.
+
+```{r}
+#| label: tbl-hiperparametros-rf
+#| tbl-cap: !expr paste0("Hiperparámetros encontrados para construcción del modelo RF de la tipología de balsas de sargazo ", pie_fig)
+
+vi_df <- vi_df |> 
+  mutate(Variable = case_when(is.na(Variable) == TRUE ~ "OGC",
+                              .default = tolower(Variable)),
+         descripcion = case_when(is.na(descripcion) == TRUE ~ "la",
+                              .default = tolower(descripcion))
+         )
+
+kbl(tbl_hiperparametros, booktabs = T) |> 
+  kable_styling(font_size = 8)
+
+```
+
+Los hiperparámetros sugieren que el modelo (RF espacial) está configurado para evitar el sobreajuste y mejorar la generalización (capacidad del modelo para realizar predicciones precisas y confiables en datos nuevos y no vistos) debido al valor bajo de mtry (`r tbl_hiperparametros$mtry`). Por lo tanto, el modelo trabajó con un subconjunto pequeño de variables en cada división para evitar el sobreajuste y utilizó aproximadamente el `r tbl_hiperparametros$sample.fraction*100`% de los datos para entrenar cada árbol. Por otro lado, el modelo arrojó un valor relativamente alto de min.node.size (`r tbl_hiperparametros$min.node.size`) lo que indica que los árboles serán menos profundos y más simples, lo que puede ayudar a prevenir el sobreajuste.
+
+En el área de estudio las variables ecogeográficas más importantes para la predicción espacial de la tipología de las balsas de sargazo de acuerdo con el algoritmo RF fueron `r vi_df$descripcion[1]` `r vi_df$Variable[1]` (`r vi_df$variable[1]`) con `r vi_df$vi_porcentaje[1]`% de importancia relativa, `r vi_df$descripcion[2]` `r vi_df$Variable[2]` (`r vi_df$variable[2]`) con `r vi_df$vi_porcentaje[2]`% de importancia relativa, `r vi_df$descripcion[3]` `r vi_df$Variable[3]` (`r vi_df$variable[3]`, `r vi_df$vi_porcentaje[3]`% de importancia relativa), `r vi_df$descripcion[4]` `r vi_df$Variable[4]` (`r vi_df$variable[4]`, `r vi_df$vi_porcentaje[4]`% de importancia relativa) y `r vi_df$descripcion[5]` `r vi_df$Variable[5]` (`r vi_df$variable[5]`) con `r vi_df$vi_porcentaje[5]`% de importancia relativa (@fig-variable-importance).
+
+```{r}
+#| label: fig-variable-importance
+#| fig-cap: !expr paste0("Importancia de las variables (expresado en porcentaje) para la predicción espacial de la tipología de balsas de sargazo ", pie_fig)
+#| fig-width: 2.755906
+#| fig-height: 2.559055
+
+fig_variable_importance <- ggplot(data = vi_df, aes(reorder(variable, vi_porcentaje), vi_porcentaje)) +
+  geom_col(width = 0.3) +
+  coord_flip() +
+  labs(x = "Variables", y = "(%) Variable importance") +
+  theme_plot_main()
+
+fig_variable_importance
+
+ggsave(plot = fig_variable_importance, filename = "../fig/fig_variable_importance.png", width = 7, height = 6.5, units = "cm", dpi = 500)
+
+```
+
+La interacción entre las variables ecogeográficas (@fig-variable-importance) permitió generar predicciones de la tipología de las balsas de sargazo entre los transectos del área de estudio `r nombre_region`. El modelo, realizó las predicciones de las balsas de tipo V en la parte norte del área de estudio, enfrente de **Puerto Morelos** y cerca del paralelo 19°. Las balsas más grandes se presentaron donde se localiza la corriente de Yucatán y la Corriente Caimán. Las balsas entre tipo III y V muestran la trayectoria de la corriente que sale del Canal de Cozumel. En la mayor parte del Caribe durante el periodo de muestreo dominaron las balsas de tipo I y II (@fig-map-rf).
+
+
+```{r}
+#| label: fig-map-rf
+#| fig-cap: !expr paste0("Predicción espacial de la tipología de las balsas de sargazo mediante Random Forest de acuerdo con las variables ambientales biológicas y geográficas ", pie_fig)
+
+pred <- rast(pred)
+pred_2 <- (pred >= 2) * pred
+pred_3 <- (pred >= 3) * pred
+
+pred_df2 <- as.data.frame(pred_2, xy = TRUE) |> 
+  na.omit() |> 
+  mutate(Area_incidencia = "Mayor o igual a 2") |> 
+  dplyr::filter(layer > 0)
+
+pred_df3 <- as.data.frame(pred_3, xy = TRUE) |> 
+  na.omit() |> 
+  mutate(Area_incidencia = "Mayor o igual a 3") |> 
+  dplyr::filter(layer > 0)
+
+pred_df <- as.data.frame(pred, xy = TRUE) |> 
+  na.omit() |> 
+  mutate(Area_incidencia = "Total") |> 
+  dplyr::filter(layer > 0) |> 
+  rbind(pred_df2, pred_df3)
+row.names(pred_df) <- NULL
+
+
+ggplot() +
+  geom_sf(data = mexico) +
+  geom_raster(data = pred_df, aes(x = x, y = y, fill = layer)) +
+  scale_fill_gradientn(colours = paleta_chla,
+                       guide = guide_colorbar(barheight = unit(0.7, "npc"))
+                       ) +
+  geom_sf(data = poligonos_lancha, alpha = 0) +
+  geom_sf(data = data_biologia_lancha_summ_sf) +
+  coord_sf(xlim = st_bbox(poligono)[c(1,3)],
+           ylim = st_bbox(poligono)[c(2,4)]
+           ) +
+  scale_x_continuous(breaks = seq(round(st_bbox(area_estudio_sf)[[1]],1),
+                                round(st_bbox(area_estudio_sf)[[3]],1), 
+                                sep_lon)) +
+  facet_wrap(~ Area_incidencia) +
+  ggspatial::annotation_scale(location = "bl", 
+    width_hint = 0.5,
+    style = "ticks",           
+    line_width = 1,       
+    pad_x = unit(0.5, "cm"), 
+    pad_y = unit(0.5, "cm")
+    ) +  
+  ggspatial::annotation_north_arrow( location = "tr",
+    which_north = "true",
+    style = ggspatial::north_arrow_minimal,  
+    height = unit(0.6, "cm"),
+    width = unit(0.6, "cm")) + 
+  labs(fill = "Tipología") +
+  theme_map_main(legend.key.width = unit(0.2, "cm"),
+                 legend.box.spacing = margin(b = 0.1, l=0.1, t=0.1, r=0.1))
+
+```
+
+
+##### Variables ecogeográficas y la tipología de las balsas de sargazo
+
+En esta sección se realizó la descripción de sólo las variables ambientales y biológicas (excluyendo a las coordenadas geográficas) más importantes para la predicción de la tipología de las balsas de sargazo de acuerdo con RF `r nombre_region` `r estacion_descr_text` de `r year(inicio)`. 
+
+```{r }
+#| label: data-descripcion-var-nasc-rf-1
+
+vi_df <- vi_df |> 
+  filter(Variable != "OGC") |> 
+  filter(Variable != "longitud") |> 
+  filter(Variable != "latitud")
+
+data_fotos_sargazo_sf_var_longer1 <- dplyr::filter(data_fotos_sargazo_sf_var_longer, 
+                                                    Variable ==  top_n(vi_df, 4, vi_porcentaje)$variable[1] & tipo > 0)
+
+data_fotos_sargazo_sf_var1 <- dplyr::select(data_fotos_sargazo_sf_var, 
+                                             top_n(vi_df, 4, vi_porcentaje)$variable[1], 
+                                             dist_costa_km, dist_km_loc, nom_loc, 
+                                             nom_mun, nom_ent, tipo) |> 
+  arrange(desc(tipo))
+
+```
+
+`r str_to_title(top_n(vi_df, 4, vi_porcentaje)$descripcion[1])` `r tolower(top_n(vi_df, 4, vi_porcentaje)$Variable[1])` donde se registraron las tipologías de las balsas de sargazo variaron entre `r round(min(data_fotos_sargazo_sf_var_longer1$value, na.rm = T), 2)` y `r round(max(data_fotos_sargazo_sf_var_longer1$value, na.rm = T), 2)` `r top_n(vi_df, 4, vi_porcentaje)$unidad[1]` con un promedio de `r round(mean(data_fotos_sargazo_sf_var_longer1$value, na.rm = TRUE),2)` y mediana de `r round(median(data_fotos_sargazo_sf_var_longer1$value, na.rm = TRUE),2)`   `r top_n(vi_df, 4, vi_porcentaje)$unidad[1]` (@tbl-nasc-nm-loc-costa-var-rf). En la zona (`r data_fotos_sargazo_sf_var1$dist_costa_km[1]` km de la costa) donde se registró la balsa más grande (`r split_digit(max(data_fotos_sargazo_sf_var1$tipo, na.rm = T))`) ubicado en la localidad `r data_fotos_sargazo_sf_var1$nom_loc[1]` (`r data_fotos_sargazo_sf_var1$nom_ent[1]`), `r top_n(vi_df, 4, vi_porcentaje)$descripcion[1]` `r tolower(top_n(vi_df, 4, vi_porcentaje)$Variable[1])` fue de `r round(data_fotos_sargazo_sf_var_longer1[which.max(data_fotos_sargazo_sf_var_longer1$tipo),]$value, 2)` `r top_n(vi_df, 4, vi_porcentaje)$unidad[1]`.
+
+
+```{r }
+#| label: data-descripcion-var-nasc-rf-2
+
+data_fotos_sargazo_sf_var_longer2 <- dplyr::filter(data_fotos_sargazo_sf_var_longer, Variable ==  top_n(vi_df, 4, vi_porcentaje)$variable[2] & tipo > 0)
+
+data_fotos_sargazo_sf_var2 <- dplyr::select(data_fotos_sargazo_sf_var, 
+                                             top_n(vi_df, 4, vi_porcentaje)$variable[2], dist_costa_km, dist_km_loc, nom_loc, nom_mun, nom_ent, tipo) |> 
+  arrange(desc(tipo))
+
+```
+
+
+En el trayecto de la observación de las tipologías de las balsas de sargazo `r top_n(vi_df, 4, vi_porcentaje)$descripcion[2]` `r tolower(top_n(vi_df, 4, vi_porcentaje)$Variable[2])` fluctuaron entre `r round(min(data_fotos_sargazo_sf_var_longer2$value, na.rm = TRUE))` y `r round(max(data_fotos_sargazo_sf_var_longer2$value, na.rm = TRUE))` `r top_n(vi_df, 4, vi_porcentaje)$unidad[2]` con un promedio y mediana de `r round(mean(data_fotos_sargazo_sf_var_longer2$value, na.rm = TRUE))` y  `r round(median(data_fotos_sargazo_sf_var_longer2$value, na.rm = TRUE))` `r top_n(vi_df, 4, vi_porcentaje)$unidad[2]` respectivamente (@tbl-nasc-nm-loc-costa-var-rf). En el sitio donde se visualizó la balsa más grande (`r split_digit(max(data_fotos_sargazo_sf_var2$tipo))`) la covariable fue de `r round(data_fotos_sargazo_sf_var_longer2[which.max(data_fotos_sargazo_sf_var_longer2$tipo),]$value)` `r top_n(vi_df, 4, vi_porcentaje)$unidad[2]`.
+
+
+```{r}
+#| label: data-descripcion-var-nasc-rf-3
+
+data_fotos_sargazo_sf_var_longer3 <- dplyr::filter(data_fotos_sargazo_sf_var_longer, Variable ==  top_n(vi_df, 4, vi_porcentaje)$variable[3] & tipo > 0)
+
+data_fotos_sargazo_sf_var3 <- dplyr::select(data_fotos_sargazo_sf_var, 
+                                             top_n(vi_df, 4, vi_porcentaje)$variable[3], dist_costa_km, dist_km_loc, nom_loc, nom_mun, nom_ent, tipo) |> 
+  arrange(desc(tipo))
+```
+
+
+En el recorrido de los transectos `r top_n(vi_df, 4, vi_porcentaje)$descripcion[3]` `r tolower(top_n(vi_df, 4, vi_porcentaje)$Variable[3])` osciló entre `r round(min(data_fotos_sargazo_sf_var_longer3$value, na.rm = TRUE),2)` y `r round(max(data_fotos_sargazo_sf_var_longer3$value, na.rm = TRUE),2)` `r top_n(vi_df, 4, vi_porcentaje)$unidad[3]` en tanto que el promedio fue de `r round(mean(data_fotos_sargazo_sf_var_longer3$value, na.rm = TRUE),2)` y la mediana de `r round(median(data_fotos_sargazo_sf_var_longer3$value, na.rm = TRUE),2)` `r top_n(vi_df, 4, vi_porcentaje)$unidad[3]` (@tbl-nasc-nm-loc-costa-var-rf).En la zona donde se registró la balsa más extensa (`r split_digit(max(data_fotos_sargazo_sf_var3$tipo))`) `r top_n(vi_df, 4, vi_porcentaje)$descripcion[3]` `r tolower(top_n(vi_df, 4, vi_porcentaje)$Variable[3])` fue de `r round(data_fotos_sargazo_sf_var_longer3[which.max(data_fotos_sargazo_sf_var_longer3$tipo),]$value)` `r top_n(vi_df, 4, vi_porcentaje)$unidad[3]`. 
+
+```{r}
+#| label: data-descripcion-var-nasc-rf-4
+
+data_fotos_sargazo_sf_var_longer4 <- dplyr::filter(data_fotos_sargazo_sf_var_longer, Variable ==  top_n(vi_df, 4, vi_porcentaje)$variable[4] & tipo > 0)
+
+data_fotos_sargazo_sf_var4 <- dplyr::select(data_fotos_sargazo_sf_var, 
+                                             top_n(vi_df, 4, vi_porcentaje)$variable[4], dist_costa_km, dist_km_loc, nom_loc, nom_mun, nom_ent, tipo) |> 
+  arrange(desc(tipo))
+
+```
+
+`r str_to_title(top_n(vi_df, 4, vi_porcentaje)$descripcion[4])` `r tolower(top_n(vi_df, 4, vi_porcentaje)$Variable[4])` donde se registraron las balsas variaron entre `r round(min(data_fotos_sargazo_sf_var_longer4$value, na.rm = T), 2)` y `r round(max(data_fotos_sargazo_sf_var_longer4$value, na.rm = T), 2)` `r top_n(vi_df, 4, vi_porcentaje)$unidad[4]` con un promedio de `r round(mean(data_fotos_sargazo_sf_var_longer4$value, na.rm = TRUE),2)` y mediana de `r round(median(data_fotos_sargazo_sf_var_longer4$value, na.rm = TRUE),2)` `r top_n(vi_df, 4, vi_porcentaje)$unidad[4]` (@tbl-nasc-nm-loc-costa-var-rf). En la zona donde se registró la balsa de mayor área (`r split_digit(max(data_fotos_sargazo_sf_var4$tipo, na.rm = T))` ubicado en la localidad `r data_fotos_sargazo_sf_var4$nom_loc[1]` (`r data_fotos_sargazo_sf_var4$nom_ent[1]`), `r top_n(vi_df, 4, vi_porcentaje)$descripcion[4]` `r tolower(top_n(vi_df, 4, vi_porcentaje)$Variable[4])` fue de `r round(data_fotos_sargazo_sf_var_longer4[which.max(data_fotos_sargazo_sf_var_longer4$tipo),]$value)` `r top_n(vi_df, 4, vi_porcentaje)$unidad[4]` (@fig-map-variables-rf). 
+
+```{r}
+#| label: tbl-nasc-nm-loc-costa-var-rf
+#| tbl-cap: !expr paste0("Descriptores estadísticos de las variables ambientales donde se registró la tipología de las balsas de sargazo ", pie_fig)
+
+
+tbl_fotos_sargazo_loc_costa_var_rf_descr <- top_n(vi_df, 4, vi_porcentaje) |>
+  left_join(tbl_fotos_sargazo_loc_costa_var_rf, by = c("variable" = "Variable") ) 
+
+kableExtra::kbl(dplyr::select(tbl_fotos_sargazo_loc_costa_var_rf, -condicion_asimetria, -condicion_curtosis), 
+    align = "c", booktabs = T) |> 
+  kable_styling(font_size = 7)
+
+write.csv(dplyr::select(tbl_fotos_sargazo_loc_costa_var_rf, -condicion_asimetria, -condicion_curtosis), "../datos/output/tbl_fotos_sargazo_loc_costa_var_rf.csv", row.names = F)
+
+```
+
+`r str_to_title(tbl_fotos_sargazo_loc_costa_var_rf_descr$descripcion[1])` `r commas(tolower(tbl_fotos_sargazo_loc_costa_var_rf_descr$Variable))`  (`r commas(tbl_fotos_sargazo_loc_costa_var_rf_descr$variable)`) presentaron distribuciones `r commas(tbl_fotos_sargazo_loc_costa_var_rf_descr$condicion_asimetria)` y con forma `r commas(tbl_fotos_sargazo_loc_costa_var_rf_descr$condicion_curtosis)` respectivamente (@tbl-nasc-nm-loc-costa-var-rf).
+
+
+```{r}
+#| label: variables-descipcion-map
+
+stack_variables_ogc_map <- subset(stack_variables_ogc, subset = top_n(vi_df, 4, vi_porcentaje)$variable)
+
+stack_variables_ogc_map_df <- as.data.frame(stack_variables_ogc_map, xy = TRUE) 
+row.names(stack_variables_ogc_map_df) <- NULL
+
+```
+
+
+```{r}
+#| label: fig-map-variables-rf
+#| fig-cap: !expr paste0("Tipología de las balsas de sargazo y variables ambientales obtenidas in situ con TSG, CTD y CUFES ", pie_fig)
+
+nombres_vi <- colnames(stack_variables_ogc_map_df)
+
+vi_df_map <- inner_join(dplyr::select(vi_df, variable), 
+                        tbl_variables_ambientales, by = c("variable" = "Acrónimo"))
+
+map_v1_1 <- ggplot() +
+  geom_sf(data = mexico) +
+  geom_raster(data = stack_variables_ogc_map_df, 
+              aes(x = x, y = y, fill = stack_variables_ogc_map_df[, 3])) +
+  geom_sf(data =  data_fotos_sargazo_sf_dist_loc_costa, 
+          aes(color = sargassum_raft_type_highest),alpha = 0.5,
+          fill = NA, show.legend = FALSE) + 
+  coord_sf(xlim = st_bbox(area_estudio_sf)[c(1,3)], 
+           ylim = st_bbox(area_estudio_sf)[c(2,4)]) +
+  scale_x_continuous(breaks = seq(round(st_bbox(area_estudio_sf)[[1]],1),
+                                round(st_bbox(area_estudio_sf)[[3]],1), 
+                                sep_lon)) +
+  labs(title = vi_df_map$Variable[1]) +
+  scale_fill_gradientn(colours = paleta,
+                       guide = guide_colorbar(barheight = unit(0.4, "npc"))
+                       ) +
+  scale_color_manual(values = paleta_tipologia)
+
+map_v1_2 <- ggplot() +
+  geom_sf(data = mexico) +
+  geom_raster(data = stack_variables_ogc_map_df, 
+              aes(x = x, y = y, fill = stack_variables_ogc_map_df[, 4])) +
+  geom_sf(data =  data_fotos_sargazo_sf_dist_loc_costa, 
+          aes(color = sargassum_raft_type_highest),alpha = 0.5,
+          fill = NA, show.legend = FALSE) + 
+  coord_sf(xlim = st_bbox(area_estudio_sf)[c(1,3)], 
+           ylim = st_bbox(area_estudio_sf)[c(2,4)]) +
+  scale_x_continuous(breaks = seq(round(st_bbox(area_estudio_sf)[[1]],1),
+                                round(st_bbox(area_estudio_sf)[[3]],1), 
+                                sep_lon)) +
+  labs(title = vi_df_map$Variable[2]) +
+  scale_fill_gradientn(colours = paleta,
+                       guide = guide_colorbar(barheight = unit(0.4, "npc"))
+                       ) +
+  scale_color_manual(values = paleta_tipologia)
+
+map_v1_3 <- ggplot() +
+  geom_sf(data = mexico) +
+  geom_raster(data = stack_variables_ogc_map_df, 
+              aes(x = x, y = y, fill = stack_variables_ogc_map_df[, 5])) +
+  geom_sf(data =  data_fotos_sargazo_sf_dist_loc_costa, 
+          aes(color = sargassum_raft_type_highest),alpha = 0.5,
+          fill = NA, show.legend = FALSE) + 
+  coord_sf(xlim = st_bbox(area_estudio_sf)[c(1,3)], 
+           ylim = st_bbox(area_estudio_sf)[c(2,4)]) +
+  scale_x_continuous(breaks = seq(round(st_bbox(area_estudio_sf)[[1]],1),
+                                round(st_bbox(area_estudio_sf)[[3]],1), 
+                                sep_lon)) +
+  labs(title = vi_df_map$Variable[3]) +
+  scale_fill_gradientn(colours = paleta,
+                       guide = guide_colorbar(barheight = unit(0.4, "npc"))
+                       ) +
+  scale_color_manual(values = paleta_tipologia)
+
+map_v1_4 <- ggplot() +
+  geom_sf(data = mexico) +
+  geom_raster(data = stack_variables_ogc_map_df, 
+              aes(x = x, y = y, fill = stack_variables_ogc_map_df[, 6])) +
+  geom_sf(data =  data_fotos_sargazo_sf_dist_loc_costa, 
+          aes(color = sargassum_raft_type_highest),alpha = 0.5,
+          fill = NA, show.legend = FALSE) + 
+ 
+  coord_sf(xlim = st_bbox(area_estudio_sf)[c(1,3)], 
+           ylim = st_bbox(area_estudio_sf)[c(2,4)]) +
+  scale_x_continuous(breaks = seq(round(st_bbox(area_estudio_sf)[[1]],1),
+                                round(st_bbox(area_estudio_sf)[[3]],1), 
+                                sep_lon)) +
+  labs(title = vi_df_map$Variable[4]) +
+  scale_fill_gradientn(colours = paleta,
+                       guide = guide_colorbar(barheight = unit(0.4, "npc"))
+                       ) +
+  scale_color_manual(values = paleta_tipologia)
+
+(map_v1_1 + map_v1_2) / (map_v1_3 + map_v1_4) &
+  theme_map_main(legend.key.width = unit(0.2, "cm"),
+                 legend.title = element_blank(),
+                 title = element_text(size = 5)
+                 )
+
+rm(vi_df_map)
+
+```
+
+
+
+#### Observación satelital histórica de la biomasa de sargazo holopelágico en el mar Caribe mexicano
+
+```{r}
+#| label: procesamiento-datos-sargazo
+
+mes_letras <- c("ene.", "feb.", "mar.", "abr.", "may.", "jun.", 
+                 "jul.", "ago.", "sep.", "oct.", "nov.", "dic.")
+
+meses_orden <- data.frame(Meses = c("01", "02", "03", "04", "05", "06", "07", "08", "09", "10", "11", "12"),
+                          Meses_letras = factor(c("ene.", "feb.", "mar.", "abr.", "may.", "jun.", 
+                 "jul.", "ago.", "sep.", "oct.", "nov.", "dic.")))
+  
+data_sargazo_conabio <- data_sargazo_conabio |> 
+  mutate(Fecha = ymd(name),
+         quincena = ifelse(day(Fecha) <= 15, "Quincena 1", "Quincena 2"),
+         Quincenal = case_when(quincena == "Quincena 1" ~ ymd(paste0(year(Fecha), "-",month(Fecha), "-07")),
+                                     quincena == "Quincena 2" ~ ymd(paste0(year(Fecha), "-",month(Fecha), "-21"))),
+         Mensual = ymd(paste0(year(Fecha),"-",month(Fecha), "-","15")),
+         Anual = ymd(paste0(year(Fecha),"-","01", "-","15")),
+         Meses = #factor(
+           substr(Fecha, 6, 7)
+           #,levels = meses_orden)
+         ) |> 
+  left_join(meses_orden, by = "Meses") |> 
+  select(-Meses) |> 
+  rename(Meses = Meses_letras) |> 
+  mutate(Meses = factor(Meses, mes_letras))
+
+data_sargazo_conabio_summ_meses <- data_sargazo_conabio |> 
+  group_by(Meses) |> 
+  summarise(Toneladas = sum(value, na.rm = T), .groups = "drop")
+
+data_sargazo_conabio_summ_year_mon <- data_sargazo_conabio |> 
+  mutate(Año = year(Fecha), 
+         Mes = month(Fecha)) |> 
+  group_by(Año, Mes) |> 
+  summarise(Toneladas = sum(value, na.rm = T),
+            Anual = first(Anual),
+            Meses = first(Meses), .groups = "drop")
+
+data_sargazo_conabio_summ_day <- data_sargazo_conabio |> 
+  group_by(Fecha) |> 
+  summarise(Toneladas = sum(value, na.rm = T), .groups = "drop") 
+
+lm_day <- lm( Toneladas ~ as.numeric(Fecha), data = data_sargazo_conabio_summ_day )
+
+data_sargazo_conabio_summ_quincenal <- data_sargazo_conabio |> 
+  group_by(Quincenal) |> 
+  summarise(Toneladas = sum(value, na.rm = T), .groups = "drop")
+
+lm_quincena <- lm( Toneladas ~ as.numeric(Quincenal), data = data_sargazo_conabio_summ_quincenal)
+
+data_sargazo_conabio_summ_mensual <- data_sargazo_conabio |> 
+  group_by(Mensual) |> 
+  summarise(Toneladas = sum(value, na.rm = T), .groups = "drop")
+
+lm_month <- lm( Toneladas ~ as.numeric(Mensual), data = data_sargazo_conabio_summ_mensual)
+
+data_sargazo_conabio_summ_anual <- data_sargazo_conabio |> 
+  group_by(Anual) |> 
+  summarise(Toneladas = sum(value, na.rm = T), .groups = "drop")
+
+lm_month <- lm( Toneladas ~ as.numeric(Anual), data = data_sargazo_conabio_summ_anual)
+
+```
+
+
+En el mar Caribe mexicano la biomasa (toneladas) del sargazo holopelágico cuantificado de las imágenes de satélite (sensor MODIS) entre los años `r unique(data_sargazo_conabio_summ_year_mon$Año)[1]` y `r unique(data_sargazo_conabio_summ_year_mon$Año)[length(unique(data_sargazo_conabio_summ_year_mon$Año))]` mostraron una tendencia con aumento progresivo. Los picos de abundancia (t) se midieron entre agosto y septiembre de 2015 y entre abril y septiembre de 2018 y 2019. Entre junio y agosto de 2020 y 2021 se registraron biomasas importantes, pero entre marzo y septiembre de 2022 la presencia de sargazo se reportó en un rango más amplio de tiempo. En contraste, entre 2023 y 2024 las abundancias fueron bajas. Sin embargo, a partir de mayo de 2025 la biomasa fue la más alta de la serie de tiempo en el polígono del área de estudio. La pendiente de la serie es positiva, con una tendencia de aumento en la biomasa (@fig-ts-sargazo). El promedio diario de la serie de tiempo es de **`r split_digit(mean(data_sargazo_conabio_summ_day$Toneladas, na.rm = TRUE))`** t mientras que la desviación estándar es de `r split_digit(sd(data_sargazo_conabio_summ_day$Toneladas, na.rm = TRUE))` t. La media quincenal de la serie histórica es de **`r split_digit(mean(data_sargazo_conabio_summ_quincenal$Toneladas))`** t con una desviación estándar de `r split_digit(sd(data_sargazo_conabio_summ_quincenal$Toneladas))` t. El promedio mensual de la serie es de **`r split_digit(mean(data_sargazo_conabio_summ_mensual$Toneladas))`** t con una desviación estándar de `r split_digit(sd(data_sargazo_conabio_summ_mensual$Toneladas))` t. Por último, la media anual es de **`r split_digit(mean(data_sargazo_conabio_summ_anual$Toneladas))`** t con una desviación estándar de `r split_digit(sd(data_sargazo_conabio_summ_anual$Toneladas))` t.
+
+```{r}
+#| label: fig-ts-sargazo
+#| fig-cap: !expr paste0("Series de tiempo de la biomasa de sargazo holopelágico (toneladas) ", pie_fig, ". El polígono rojo corresponde a la fecha de muestreo (29 de mayo al 11 de junio de 2025) ")
+#| fig-height: 3.937008
+#| fig-width: 5.511811
+
+data_polygon <- data.frame(x = c(ymd(start_date), ymd(start_date), ymd(end_date), ymd(end_date)), y =  c(-Inf, Inf, Inf, -Inf))
+
+gday <- ggplot(data_sargazo_conabio_summ_day, aes(x = Fecha, y = Toneladas)) + 
+  geom_path(linewidth = 0.5) +
+  geom_polygon(data = data_polygon, aes(x=x, y=y), color = "red", fill = "red", alpha = 0.4, linewidth = 0.01) +
+  labs(x = "Diaria") +
+  scale_y_continuous(labels = scales::label_number()) +
+  geom_smooth(aes(x = Fecha,
+                  y = Toneladas), 
+              method = "lm", se = F, linewidth = 0.3)
+
+gquincenal <- ggplot(data_sargazo_conabio_summ_quincenal, aes(x = Quincenal, y = Toneladas)) + 
+  geom_path(linewidth = 0.5) +
+  geom_polygon(data = data_polygon, aes(x=x, y=y), color = "red", fill = "red", alpha = 0.4, linewidth = 0.01) +
+  scale_y_continuous(labels = scales::label_number()) +
+  geom_smooth(aes(x = Quincenal,
+                  y = Toneladas), 
+              method = "lm", se = F, linewidth = 0.3)
+
+
+gmensual <- ggplot(data_sargazo_conabio_summ_mensual, aes(x = Mensual, y = Toneladas)) + 
+  geom_path(linewidth = 0.5) +
+  scale_y_continuous(labels = scales::label_number()) +
+  geom_smooth(aes(x = Mensual,
+                  y = Toneladas), 
+              method = "lm", se = F, linewidth = 0.3)
+
+ganual <- ggplot(data_sargazo_conabio_summ_anual, aes(x = Anual, y = Toneladas)) + 
+  geom_path(linewidth = 0.5) +
+  scale_y_continuous(labels = scales::label_number()) +
+  geom_smooth(aes(x = Anual,
+                  y = Toneladas), 
+              method = "lm", se = F, linewidth = 0.3)
+
+fig_ts_sargazo <- gday / gquincenal / gmensual / ganual +
+  plot_layout(axes = "collect") & 
+  theme_plot_main(legend.direction="horizontal",
+                  legend.position = c(0.75, 0.18),
+                  legend.key.height = unit(0.2, "cm"))
+fig_ts_sargazo
+
+ggsave(fig_ts_sargazo, filename = "../fig/fig_ts_sargazo.png", height = 10, width = 14, units = "cm", dpi = 500)
+
+```
+
+```{r}
+#| include: false
+
+data_sargazo_conabio_summ_day_ts <- ts(data_sargazo_conabio_summ_day$Fecha)
+zoo::zoo(data_sargazo_conabio_summ_day$Toneladas, order.by = data_sargazo_conabio_summ_day$Fecha)
+
+acf(data_sargazo_conabio_summ_day$Toneladas, main = "Autocorrelación (ACF)")
+
+pacf(data_sargazo_conabio_summ_day$Toneladas, main = "Autocorrelación Parcial (PACF)")
+
+Box.test(data_sargazo_conabio_summ_day$Toneladas, lag = 20, type = "Ljung-Box")
+
+serie_ts <- ts(data_sargazo_conabio_summ_day$Toneladas, frequency = 7)
+
+forecast::ggAcf(serie_ts)
+
+forecast::ggAcf(data_sargazo_conabio_summ_day)
+
+```
+
+
+```{r}
+#| include: false
+# 2) ACF
+p2 <- forecast::ggAcf(serie_ts) +
+  ggtitle("Autocorrelación (ACF)")
+
+# 3) Descomposición STL
+stl_fit <- stl(serie_ts, s.window = "periodic")
+
+# Pasar resultados a dataframe para graficar con ggplot
+stl_df <- data.frame(
+  fecha = data_sargazo_conabio_summ_day$Fecha,
+  Observed = as.numeric(stl_fit$time.series[, "remainder"] + 
+                        stl_fit$time.series[, "trend"] + 
+                        stl_fit$time.series[, "seasonal"]),
+  Trend = as.numeric(stl_fit$time.series[, "trend"]),
+  Seasonal = as.numeric(stl_fit$time.series[, "seasonal"]),
+  Remainder = as.numeric(stl_fit$time.series[, "remainder"])
+)
+
+# Graficar componentes
+p3 <- ggplot(stl_df, aes(x = fecha, y = Trend)) +
+  geom_line(color = "darkred") +
+  labs(title = "Tendencia", x = "Fecha", y = "") +
+  theme_minimal()
+
+p4 <- ggplot(stl_df, aes(x = fecha, y = Seasonal)) +
+  geom_line(color = "darkgreen") +
+  labs(title = "Estacionalidad", x = "Fecha", y = "") +
+  theme_minimal()
+
+p5 <- ggplot(stl_df, aes(x = fecha, y = Remainder)) +
+  geom_line(color = "grey40") +
+  labs(title = "Residuales", x = "Fecha", y = "") +
+  theme_minimal()
+
+# Juntar todo con 
+(gday / p2) / (p3 / p4 / p5)
+
+```
+
+```{r}
+#| include: false
+
+serie <- ts(data_sargazo_conabio_summ_day$Toneladas, frequency = 365)  # diaria con "año" como ciclo base
+
+# Autocorrelación para detectar patrones
+p_acf <- forecast::ggAcf(serie, lag.max = 60) +  # mirar hasta 60 días
+  ggtitle("Autocorrelación (primeros 60 días)") 
+
+# Periodograma para ver frecuencias dominantes
+spec <- spec.pgram(serie, log = "no", plot = FALSE)
+periodos <- 1/spec$freq[order(-spec$spec)][1:5]  # top 5 periodos dominantes
+print(periodos)  # muestra candidatos (días)
+
+# STL para semanal, quincenal y mensual
+# Función auxiliar
+stl_plot <- function(f, titulo){
+  serie_f <- ts(data_sargazo_conabio_summ_day$Toneladas, frequency = f)
+  stl_fit <- stl(serie_f, s.window = "periodic")
+  stl_df <- data.frame(
+    fecha = data_sargazo_conabio_summ_day$Fecha,
+    Trend = as.numeric(stl_fit$time.series[, "trend"]),
+    Seasonal = as.numeric(stl_fit$time.series[, "seasonal"]),
+    Remainder = as.numeric(stl_fit$time.series[, "remainder"])
+  )
+  
+  p1 <- ggplot(stl_df, aes(x = fecha, y = Trend)) +
+    geom_line(color = "darkred") +
+    labs(title = paste0("Tendencia (", titulo, ")"), x = "", y = "") +
+    theme_minimal()
+  
+  p2 <- ggplot(stl_df, aes(x = fecha, y = Seasonal)) +
+    geom_line(color = "darkgreen") +
+    labs(title = paste0("Estacionalidad (", titulo, ")"), x = "", y = "") +
+    theme_minimal()
+  
+  p3 <- ggplot(stl_df, aes(x = fecha, y = Remainder)) +
+    geom_line(color = "grey40") +
+    labs(title = paste0("Residuales (", titulo, ")"), x = "Fecha", y = "") +
+    theme_minimal()
+  
+  p1 / p2 / p3
+}
+
+# STL con tres frecuencias
+p_sem <- stl_plot(7, "Semanal (7 días)")
+p_quin <- stl_plot(15, "Quincenal (15 días)")
+p_mens <- stl_plot(30, "Mensual (~30 días)")
+
+# Juntar todo
+(p_acf) / (p_sem | p_quin | p_mens)
+
+```
+
+```{r}
+#| include: false
+spec <- spec.pgram(serie, log = "no", plot = FALSE)
+periodos <- 1/spec$freq
+# Ordenar por potencia espectral
+periodos_dom <- periodos[order(-spec$spec)]
+periodo_sel <- round(periodos_dom[1])  # el más fuerte
+
+cat(" Periodo dominante detectado:", periodo_sel, "días\n")
+
+```
+
+
+La biomasa de sargazo en el mar Caribe mexicano, presenta una cierta estacionalidad. Entre abril y septiembre (primavera-verano) se presenta la mayor biomasa de sargazo (t), con el pico más alto en el mes de julio y agosto. En contraste, entre octubre y marzo (otoño-invierno) la presencia de sargazo es baja. En enero se presenta la menor biomasa de sargazo, seguido por el mes de diciembre (@fig-ts-mes-acumulados). Entre los años analizados (`r unique(data_sargazo_conabio_summ_year_mon$Año)[1]` y `r unique(data_sargazo_conabio_summ_year_mon$Año)[length(unique(data_sargazo_conabio_summ_year_mon$Año))]`) no se muestra un ciclo en la biomasa del sargazo. 
+
+```{r}
+#| label: fig-ts-mes-acumulados
+#| fig-cap: !expr paste0("Acumulación de biomasa (toneladas) de sargazo holopelágico mensual y serie de tiempo por mes y año ", pie_fig)
+#| fig-height: 2.362205
+#| fig-width: 5.708661
+
+g_mensual_acumulados <- ggplot(data = data_sargazo_conabio_summ_meses, 
+                               aes(x = Meses, y = Toneladas)) + 
+  geom_col() +
+  scale_y_continuous(labels = scales::label_number()) +
+  theme_plot_main(axis.text.x = element_text(angle = 90, hjust = 0.5, vjust = -0.1),
+                  axis.title.x = element_blank())
+
+mba <- mba.surf(data_sargazo_conabio_summ_year_mon[c("Año", "Mes", "Toneladas")],
+           no.X = 300,
+           no.Y = 300,
+           extend = T)
+
+dimnames(mba$xyz.est$z) <-
+  list(mba$xyz.est$x, mba$xyz.est$y)
+
+mba <-
+  reshape2::melt(
+    mba$xyz.est$z,
+    varnames = c('Año', 'Mes'),
+    value.name = 'Toneladas'
+  ) 
+
+# Grafica de la seccion vertical
+grafica_ts_seccion <- ggplot(data = mba, aes(x = round(Año,1), y = Mes)) +
+  geom_raster(aes(fill = Toneladas)) +
+  geom_contour(data = mba, aes(x = Año, y = Mes, z = Toneladas), 
+               colour = "white", linewidth = 0.1) +
+  scale_fill_gradientn(colours = paleta_chla, labels = scales::label_number()) +
+  scale_x_continuous(breaks = scales::pretty_breaks(n = length(unique(data_sargazo_conabio_summ_year_mon$Año)))) + 
+  scale_y_continuous(breaks = scales::pretty_breaks(n = length(unique(data_sargazo_conabio_summ_year_mon$Mes)))) + 
+  labs(y = "Mes", fill = "Toneladas") +
+  coord_cartesian(
+    expand = F
+  ) +
+  theme(
+    text = element_text(size = 8),
+    panel.background = element_rect(fill = NA, color = NA),
+    panel.grid = element_blank(),
+    panel.border = element_rect(fill = NA, 
+                                linewidth = 0.1, 
+                                color = "black"),
+    legend.margin = margin(t = 0, r = 0, b = 0, l = 0),
+    legend.box.margin = margin(t = 0, r = 0, b = 0, l = 0),
+    legend.box.spacing = unit(0.1, "cm"),
+    plot.margin = margin(t = 2.5, r = 0.7, b = 0, l = 0),
+    axis.ticks = element_line(linewidth = 0.2),
+    legend.key = element_blank(),
+    legend.key.width = unit(0.2, "cm"),
+    legend.key.height = unit(0.9, "cm"),
+    axis.text.x = element_text(angle = 90, hjust = 0.5, vjust = 0),
+    axis.title.x = element_blank()
+  )
+
+fig_ts_mes_acumulados <- g_mensual_acumulados + grafica_ts_seccion +
+  plot_layout(widths = c(1, 2))
+
+fig_ts_mes_acumulados
+
+ggsave(plot = fig_ts_mes_acumulados, filename =  "../fig/fig_ts_mes_acumulados.png", width = 14.5, height = 6, dpi = 300, units = "cm")
+```
+
+```{r}
+#| label: data-climatologia-sargazo
+
+data_stack_clima_sargazo <- stack_clima_sargazo |> 
+  as.data.frame(xy = T) |> 
+  data.table::setDT()
+
+data_stack_clima_sargazo <-   data.table::melt(data_stack_clima_sargazo, measure.vars = names(stack_clima_sargazo), 
+                variable.name = "name",
+                value.name = "value")[value > 0]
+
+data_stack_clima_sargazo_summ <- data_stack_clima_sargazo |> 
+  group_by(name) |> 
+  summarise(`Obs.` = n(),
+            `Mín.` = round(min(value, na.rm = TRUE), 2),
+            `Q1` = round(quantile(value, 0.25, na.rm = TRUE), 2),
+            Media = round(mean(value, na.rm = TRUE),2),
+            Mediana = round(median(value, na.rm = TRUE),2),
+            Varianza = round(var(value, na.rm = TRUE),2),
+            SD = round(sd(value, na.rm = TRUE),2),
+            Q3 = round(quantile(value, 0.75, na.rm = TRUE), 2),
+            `Máx.` = round(max(value, na.rm = TRUE)),
+            `Asimetría` = round(psych::skew(value),2),
+            Curtosis = round(psych::kurtosi(value),2),
+            .groups = "drop")
+```
+
+
+Las normales climatológicas mensuales se realizó promediando el mismo mes de la serie de tiempo. En enero, la presencia de sargazo holopelágico es bajo y disperso, no obstante, existen parches significativos al sur del Caribe mexicano en la Corriente Caimán. En febrero la biomasa aumenta ligeramente respecto a enero, la abundancia más importante se localiza entre Isla Cozumel y el atolón Banco Chinchorro. En marzo la biomasa aumenta respecto al mes anterior, la mayor abundancia se encuentra en las inmediaciones de la costa de la península de Yucatán mientras que las más bajas se localizan al noreste del mar o en las cercanías del límite de la zona económica exclusiva. En abril se duplica la biomasa en la mayor parte del mar Caribe respecto a los meses anteriores. En mayo, la mayor abundancia se localiza al sur y al este de Isla Mujeres. En junio, la biomasa más alta se encuentra entre isla Cozumel y banco Chinchorro; sin embargo, en todo el mar hay presencia de sargazo. En julio, se presenta el pico máximo del volumen de sargazo del año, así mismo, en todo el mar Caribe mexicano se localiza esta alga distribuida uniformemente. En agosto disminuye la biomasa, pero se conserva en la mayor parte del mar. En septiembre, la biomasa es más baja, aunque se presenta en gran parte del área de estudio. En octubre, la abundancia disminuye drásticamente y sigue la tendencia a la baja hasta diciembre (@fig-map-clima-sargazo).
+
+```{r}
+#| label: fig-map-clima-sargazo
+#| fig-cap: !expr paste0("Normales climatológicas por mes de biomasa (toneladas) de sargazo holopelágico ", pie_fig)
+#| fig-width: 5.511811
+
+ggplot() + 
+  geom_sf(data = mexico) +
+  geom_raster(data = data_stack_clima_sargazo, aes(x = x, y = y, fill = value)) + 
+  scale_fill_gradientn(colours = paleta_chla, labels = scales::label_number()) +
+  coord_sf(xlim = st_bbox(poligono)[c(1,3)],
+           ylim = st_bbox(poligono)[c(2,4)]
+           ) +
+  scale_x_continuous(breaks = seq(round(st_bbox(area_estudio_sf)[[1]],1),
+                                round(st_bbox(area_estudio_sf)[[3]],1), 
+                                sep_lon)) +
+  labs(fill = "Toneladas", x = "", y = "") +
+  facet_wrap(~name, nrow = 2) +
+  theme_map_main(legend.position = "bottom",
+                 legend.key.width = unit(1, "cm"), 
+                 legend.key.height = unit(0.2, "cm"), 
+                 legend.box.spacing = margin(b = 0.1, l = 0.5, t = 0.1, r = 0.1))
+
+```
+
+
+La suma de las imágenes satelitales (MODIS) durante el periodo de investigación (29 de mayo al 11 de junio de 2025) muestra que las abundancias (> 100 t) se presentaron entre isla Cozumel y Atolón Banco Chinchorro siguiendo la trayectoria de la corriente Caimán y de Yucatán. En las zonas alejadas a la costa al sureste de isla Cozumel no se midieron presencias de sargazo (@fig-map-sargazo-conabio-periodo-estudio).
+
+
+```{r}
+#| label: procesamiento-imagenes-sargazo-periodo-estudio
+
+lista_imgs_conabio <- list.files("../../../2025/JCFINP2505/capas/raster/sargazo_conabio",
+                                 pattern = ".tif", full.names = T) 
+
+repli <- seq(1,length(lista_imgs_conabio), by = 5)
+
+lista_imgs_conabio <- lista_imgs_conabio[repli]
+
+
+lista_imgs_conabio2 <- lista_imgs_conabio |> 
+  basename() |> 
+  str_replace_all(c("SIMAR_MEAN-7days-BS-MODIS_" = "", "_L3_1km.tif"="")) |> 
+  ymd()
+
+df_lista_imgs_conabio <-  as.data.frame(lista_imgs_conabio2) |> 
+  mutate(id = 1:length(lista_imgs_conabio),
+         indice_bol = case_when(lista_imgs_conabio2 >= start_date & lista_imgs_conabio2 <= end_date ~ TRUE,
+                                .default = FALSE))
+
+stack_sargazo <- lista_imgs_conabio[df_lista_imgs_conabio$indice_bol] |> 
+  rast() |> 
+  terra::crop(poligono, mask = T) 
+
+stack_sargazo_mean <- stack_sargazo |> 
+  mean(na.rm = T)
+
+stack_sargazo_sum <- stack_sargazo |> 
+  sum(na.rm = T)
+
+#rm(lista_imgs_conabio2)
+#rm(lista_imgs_conabio)
+#rm(df_lista_imgs_conabio)
+
+data_sargazo_conabio_sf <- data_sargazo_conabio |> 
+  mutate(name = ymd(name)) |> 
+  dplyr::filter(name >= start_date & name <= end_date) |> 
+  group_by(name, x,y) |> 
+  summarise(value = sum(value, na.rm = T), .groups = "drop") |> 
+  st_as_sf(coords = c("x", "y"), crs = 4326) |> 
+  vect()
+
+data_sargazo_conabio_poligonos <- terra::intersect(data_sargazo_conabio_sf,
+                                                   vect(poligonos_lancha)) |> 
+  st_as_sf()
+
+writeRaster(stack_sargazo_sum, "../capas/stack_sargazo_sum.tif", overwrite = TRUE)
+
+```
+
+
+```{r}
+#| label: sargazo-conabio-periodo-estudio
+
+df_stack_sargazo <- as.data.frame(stack_sargazo_sum, xy = T) |> 
+  dplyr::filter(sum > 0)
+
+fai_sentinel_clip <- fai_sentinel |> 
+  crop(poligono, mask = T)
+
+df_fai_sentinel_clip <-  as.data.frame(fai_sentinel_clip, xy = T)
+names(df_fai_sentinel_clip) <- c("x", "y", "layer")
+
+df_fai_sentinel_clip <- df_fai_sentinel_clip |> 
+  dplyr::filter(layer > 0)
+
+```
+
+
+```{r}
+#| label: fig-map-sargazo-conabio-periodo-estudio
+#| fig-cap: !expr paste0("Distribución de la suma de la biomasa de sargazo (toneladas) de las imágenes satelitales (CONABIO) y AFAI de Sentinel 2 durante el periodo de investigación ", pie_fig)
+
+fig_map_sargazo_conabio <- ggplot() +
+  geom_sf(data = mexico) +
+  geom_raster(data = df_stack_sargazo, aes(x = x, y = y, fill = sum)) +
+  scale_fill_gradientn(colours = paleta_chla,
+                       guide = guide_colorbar(barheight = unit(0.9, "npc"))
+                       ) +
+  geom_sf(data = poligonos_lancha, alpha = 0) +
+  geom_sf(data = data_biologia_lancha_summ_sf) +
+  coord_sf(xlim = st_bbox(poligono)[c(1,3)],
+           ylim = st_bbox(poligono)[c(2,4)]
+           ) +
+  scale_x_continuous(breaks = seq(round(st_bbox(area_estudio_sf)[[1]],1),
+                                round(st_bbox(area_estudio_sf)[[3]],1), 
+                                sep_lon)) +
+  ggspatial::annotation_scale(location = "bl", 
+    width_hint = 0.5,
+    style = "ticks",           
+    line_width = 1,       
+    pad_x = unit(0.5, "cm"), 
+    pad_y = unit(0.5, "cm")
+    ) +  
+  ggspatial::annotation_north_arrow(location = "tr",
+    which_north = "true",
+    style = ggspatial::north_arrow_minimal,  
+    height = unit(0.6, "cm"),
+    width = unit(0.6, "cm")) + 
+  labs(fill = "Toneladas") +
+  theme_map_main(legend.key.width = unit(0.2, "cm"),
+                 legend.box.spacing = margin(b = 0.1, l=0.1, t=0.1, r=0.1))
+
+
+fig_map_sargazo_sentinel <- ggplot() +
+  geom_sf(data = mexico) +
+  geom_raster(data = df_fai_sentinel_clip, aes(x = x, y = y, fill = layer)) +
+  scale_fill_gradientn(colours = paleta_chla,
+                       guide = guide_colorbar(barheight = unit(0.9, "npc"))
+                       ) +
+  geom_sf(data = poligonos_lancha, alpha = 0) +
+  geom_sf(data = data_biologia_lancha_summ_sf) +
+  coord_sf(xlim = st_bbox(poligono)[c(1,3)],
+           ylim = st_bbox(poligono)[c(2,4)]
+           ) +
+  scale_x_continuous(breaks = seq(round(st_bbox(area_estudio_sf)[[1]],1),
+                                round(st_bbox(area_estudio_sf)[[3]],1), 
+                                sep_lon)) +
+  ggspatial::annotation_scale(location = "bl", 
+    width_hint = 0.5,
+    style = "ticks",           
+    line_width = 1,       
+    pad_x = unit(0.5, "cm"), 
+    pad_y = unit(0.5, "cm")
+    ) +  
+  ggspatial::annotation_north_arrow(location = "tr",
+    which_north = "true",
+    style = ggspatial::north_arrow_minimal,  
+    height = unit(0.6, "cm"),
+    width = unit(0.6, "cm")) + 
+  labs(fill = "AFAI") +
+  theme_map_main(legend.key.width = unit(0.2, "cm"),
+                 legend.box.spacing = margin(b = 0.1, l=0.1, t=0.1, r=0.1))
+
+gridExtra::grid.arrange(fig_map_sargazo_conabio, fig_map_sargazo_sentinel, nrow = 1)
+
+```
+
+
+#### Estimación de biomasa de sargazo holopelágico en el mar Caribe mexicano
+
+La captura del osciló entre `r min(data_biologia_lancha_summ_sf$masa_total_seco_lancha_kg)` y `r max(data_biologia_lancha_summ_sf$masa_total_seco_lancha_kg)` kg/m^2^ con un promedio de `r round(mean(data_biologia_lancha_summ_sf$masa_total_seco_lancha_kg),2)` kg/m^2^ y una desviación estandar de `r sd(data_biologia_lancha_summ_sf$masa_total_seco_lancha_kg)` kg/m^2^. La distribución espacial de la captura de sargazo mostró que el mayor valor (`r arrange(data_biologia_lancha_summ_sf, desc(masa_total_seco_lancha_kg))$masa_total_seco_lancha_kg[1]` kg/m^2^) se reportó a `r arrange(data_biologia_lancha_summ_sf, desc(masa_total_seco_lancha_kg))$dist_cost[1]` km de la costa, cerca de *`r arrange(data_biologia_lancha_summ_sf, desc(masa_total_seco_lancha_kg))$nom_loc[1]`* perteneciente al municipio de `r arrange(data_biologia_lancha_summ_sf, desc(masa_total_seco_lancha_kg))$nom_mun[1]` (`r arrange(data_biologia_lancha_summ_sf, desc(masa_total_seco_lancha_kg))$nom_ent[1]`). Las densidades más grandes de sargazo se presentaron en las inmediaciones de la corriente de Yucatán mientras que la más baja (`r arrange(data_biologia_lancha_summ_sf, masa_total_seco_lancha_kg)$masa_total_seco_lancha_kg[1]` kg/m^2^) al este del Atolón Banco Chinchorro.  En la mayor parte de la zona de estudio la captura de sargazo osciló entre 9 y 10 kg/m^2^ (@fig-kg-m2-sargazo-in-situ).
+
+
+```{r}
+#| label: fig-kg-m2-sargazo-in-situ
+#| fig-cap: !expr paste0("Distribución de la captura de sargazo holopelágico ", pie_fig)
+
+niveles <- seq(from = floor(minmax(interpolacion_kg_sargazo)[1]),   
+               to   = ceiling(minmax(interpolacion_kg_sargazo)[2]), 
+               by   = 1)               
+
+contornos <- terra::as.contour(round(interpolacion_kg_sargazo), levels = niveles) |> 
+  st_as_sf()
+
+df_Kriging_predic <- as.data.frame(interpolacion_kg_sargazo, xy = TRUE)
+
+ggplot() +
+  geom_sf(data = mexico) +
+  geom_tile(data = df_Kriging_predic, aes(x = x, y = y, fill = layer)) +
+  scale_fill_gradientn(colours = paleta,
+                       guide = guide_colorbar(barheight = unit(0.8, "npc"))
+                       ) +
+  #geom_sf_text(data = data_biologia_lancha_summ_sf, aes(label = masa_total_seco_lancha_kg), size = 2) +
+  coord_sf(xlim = st_bbox(poligono)[c(1,3)],
+           ylim = st_bbox(poligono)[c(2,4)]
+           ) +
+  scale_x_continuous(breaks = seq(round(st_bbox(area_estudio_sf)[[1]],1),
+                                round(st_bbox(area_estudio_sf)[[3]],1), 
+                                sep_lon)) +
+  ggspatial::annotation_scale(location = "bl", 
+    width_hint = 0.5,
+    style = "ticks",           
+    line_width = 1,       
+    pad_x = unit(0.5, "cm"), 
+    pad_y = unit(0.5, "cm")
+    ) +  
+  ggspatial::annotation_north_arrow(location = "tr",
+    which_north = "true",
+    style = ggspatial::north_arrow_minimal,  
+    height = unit(0.6, "cm"),
+    width = unit(0.6, "cm")) + 
+  labs(fill = expression(paste("Captura\n kg/m" ^ "-2"))) +
+  theme_map_main(legend.key.width = unit(0.2, "cm"),
+                 legend.box.spacing = margin(b = 0.1, l=0.1, t=0.1, r=0.1))
+
+```
+
+##### Estimación de biomasa mediante imágenes satelitales
+
+
+```{r}
+#| label: area-pixel-conabio
+
+stack_sargazo_sum_pos <- (stack_sargazo_sum > 0)
+size_pixel_conabio <- cellSize(stack_sargazo_sum, unit="m")/1000000
+area_size_pixel_conabio <- size_pixel_conabio*stack_sargazo_sum_pos
+
+```
+
+
+El promedio de las imágenes satelitales del sensor MODIS (CONABIO) durante el periodo de estudio (29 de mayo al 11 de junio de 2025), los valores de los pixeles oscilaron entre `r commas(split_digit(global(stack_sargazo_mean, c("min", "max"), na.rm=TRUE)))` t, con una media y desviación estándar de `r commas(split_digit(global(stack_sargazo_mean, c("mean", "sd"), na.rm=TRUE)))` t respectivamente, y una biomasa total de **`r split_digit(global(stack_sargazo_mean, c("sum"), na.rm=TRUE))`** t en un área de **`r split_digit(global(area_size_pixel_conabio, c("sum"), na.rm=TRUE))`** km^2^. Por otro lado, la suma de las imágenes satelitales (MODIS-CONABIO) durante el periodo de investigación, los valores de las celdas fluctuaron entre `r commas(split_digit(global(stack_sargazo_sum, c("min", "max"), na.rm=TRUE)))` t, con un promedio y desviación estándar de `r commas(split_digit(global(stack_sargazo_sum, c("mean","sd"), na.rm=TRUE)))` respectivamente y una biomasa total de **`r split_digit(global(stack_sargazo_sum, c("sum"), na.rm=TRUE))`** t (`r split_digit(global(area_size_pixel_conabio, c("sum"), na.rm=TRUE))` km^2^).
+
+
+```{r}
+#| label: estimacion-biomasa-sargazo-conabio-kg-in-situ
+
+df_stack_sargazo_sf <- df_stack_sargazo |> 
+  st_as_sf(coords = c("x", "y"), crs = 4326) |> 
+  vect()
+
+data_stack_sargazo_conabio_poligonos <- terra::intersect(df_stack_sargazo_sf,
+                                                   vect(poligonos_lancha)) |> 
+  st_as_sf()
+
+
+data_stack_sargazo_conabio_poligonos_summ  <- data_stack_sargazo_conabio_poligonos |> 
+  st_drop_geometry() |> 
+  group_by(id) |> 
+  summarise(masa_total_seco_lancha_kg = first(masa_total_seco_lancha_kg),
+            n = n()) |> 
+  mutate(biomasa = (masa_total_seco_lancha_kg * (n*1157317))/1000,
+         biomasa_litera = (3.34 * (n*1157317))/1000
+         ) |> 
+  mutate(n = round(n*1.157317, 1))
+
+
+interpolacion_kg_sargazo_resam_conabio <- interpolacion_kg_sargazo |> 
+  terra::resample(stack_sargazo_sum,  method = "bilinear")
+
+
+biomasa_area_conabio_resam <- ((cellSize(stack_sargazo_sum, unit="m") * interpolacion_kg_sargazo_resam_conabio)*(stack_sargazo_sum > 0))/1000
+
+biomasa_area_conabio_resam_litera <- ((cellSize(stack_sargazo_sum, unit="m") * 3.34)*(stack_sargazo_sum > 0))/1000
+
+```
+
+
+```{r}
+#| label: fai-abigail-biomasa
+
+
+biomasa_sentinel <- ((cellSize(fai_sentinel_clip, unit="m") *
+                        terra::resample(interpolacion_kg_sargazo, 
+                                        fai_sentinel_clip, method = "bilinear"
+                                        ) ) * (fai_sentinel_clip > 0))/1000
+
+biomasa_sentinel_litera <- ((cellSize(fai_sentinel_clip, unit="m") *
+                        3.34) * (fai_sentinel_clip > 0))/1000
+
+sentinel_sargazo_sum_pos <- (biomasa_sentinel > 0)
+size_pixel_sentinel <- cellSize(biomasa_sentinel, unit="m")/1000000
+area_size_pixel_sentinel <- size_pixel_sentinel*sentinel_sargazo_sum_pos
+
+```
+
+La biomasa estimada con el área de la detección de sargazo de las imágenes de satélite (MODIS-CONABIO) y la interpolación de los valores de la captura (kg/m^2^). Los valores de los pixeles oscilaron entre `r commas(round(global(biomasa_area_conabio_resam, c("min", "max"), na.rm=TRUE),2))` t, con un promedio y desviación estándar de `r commas(round(global(biomasa_area_conabio_resam, c("mean", "sd"), na.rm=TRUE),2))` t respectivamente y una biomasa total de **`r split_digit(global(biomasa_area_conabio_resam, c("sum"), na.rm=TRUE))`** t en una superficie de **`r split_digit(global(area_size_pixel_conabio, c("sum"), na.rm=TRUE))`** km^2^. Por otro lado, con el valor de la literatura las celdas fluctuaron entre `r commas(round(global(biomasa_area_conabio_resam_litera, c("min", "max"), na.rm=TRUE),2))` t, con un promedio y desviación estándar de `r commas(round(global(biomasa_area_conabio_resam_litera, c("mean", "sd"), na.rm=TRUE),2))` t respectivamente y la biomasa total de **`r split_digit(global(biomasa_area_conabio_resam_litera, c("sum"), na.rm=TRUE))`** t. La diferencia entre el *in situ*  y de la literatura es de **`r split_digit(global(biomasa_area_conabio_resam, c("sum"), na.rm=TRUE) - global(biomasa_area_conabio_resam_litera, c("sum"), na.rm=TRUE))`** t.
+
+Se ocupó el área (**`r split_digit(global(area_size_pixel_sentinel, c("sum"), na.rm=TRUE))`** km^2^) de la detección de sargazo de las imágenes de satélite Sentinel 2 y se estimó la biomasa con los datos de la captura *in situ* (kg/m^2^). Por otro lado, también se calculó con el valor que se reporta en la literatura (3.34 kg/m^2^). Los valores de los pixeles oscilaron entre `r commas(round(global(biomasa_sentinel, c("min", "max"), na.rm=TRUE),2))` t, con un promedio y desviación estándar de `r commas(round(global(biomasa_sentinel, c("mean", "sd"), na.rm=TRUE),2))` t respectivamente y una biomasa total de **`r split_digit(global(biomasa_sentinel, c("sum"), na.rm=TRUE))`** t. Por otro lado, con el valor de la literatura las celdas fluctuaron entre `r commas(round(global(biomasa_sentinel_litera, c("min", "max"), na.rm=TRUE),2))` t, con un promedio y desviación estándar de `r commas(round(global(biomasa_sentinel_litera, c("mean", "sd"), na.rm=TRUE),2))` t respectivamente y la biomasa total de **`r split_digit(global(biomasa_sentinel_litera, c("sum"), na.rm=TRUE))`** t. La diferencia entre el *in situ*  y de  la literatura es de **`r split_digit(global(biomasa_sentinel, c("sum"), na.rm=TRUE) - global(biomasa_sentinel_litera, c("sum"), na.rm=TRUE))`** t.
+
+```{r}
+#| label: tbl-estimacion-biomasa-sargazo-conabio-kg-in-situ
+#| tbl-cap: !expr paste0("Biomasa de sargazo holopelágico de la detección de imágenes satelitales (CONABIO) estimado con los valores in situ ", pie_fig)
+#| include: false
+
+data_stack_sargazo_conabio_poligonos_summ |> 
+  rename(area_km2 = n,
+         `Peso seco kg` = masa_total_seco_lancha_kg,
+         t = biomasa, 
+         `t (L)` = biomasa_litera) |> 
+   kableExtra::kbl(font_size = 6, digits = 1)
+
+```
+
+
+```{r}
+#| label: estimacion-biomasa-poligonos
+
+estimar_biomasa_poligonos <- function(raster_prediccion, umbral,
+                                      poligono_target, columna_peso) {
+  poligono_tipologia <- terra::as.polygons((raster_prediccion >= umbral)) |>  
+  st_as_sf() |> 
+  dplyr::filter(layer == 1) |>  
+  st_intersection(poligono_target) |> 
+  st_transform(crs = 32616) %>%
+  mutate(area_m2 = round(as.numeric(st_area(.)), 2),
+         biomasa = (area_m2 * {{columna_peso}})/1000,
+        biomasa_litera = (area_m2 *  3.34)/1000
+         ) |> 
+  st_transform(crs = 4326)
+}
+
+poligono_tipologia2 <- estimar_biomasa_poligonos(pred, 2, poligonos_lancha, masa_total_seco_lancha_kg)
+
+poligono_tipologia3 <- estimar_biomasa_poligonos(pred, 3, poligonos_lancha, masa_total_seco_lancha_kg) 
+
+poligono_tipologia4 <- estimar_biomasa_poligonos(pred, 4, poligonos_lancha, masa_total_seco_lancha_kg)
+
+tbl_biomasa_sargazo <- poligono_tipologia2 |> 
+  left_join(st_drop_geometry(dplyr::select(poligono_tipologia3, id, biomasa, biomasa_litera)), by = c("id" = "id")) |> 
+  left_join(st_drop_geometry(dplyr::select(poligono_tipologia4, id, biomasa, biomasa_litera)), by = c("id" = "id")) |> 
+  st_drop_geometry() |> 
+  mutate(area_m2 = area_m2/1000000) |> 
+  rename( `Peso seco kg` = masa_total_seco_lancha_kg, 
+          area_km2 = area_m2,
+         `t >= 2`= biomasa.x,
+         `t >= 3`= biomasa.y,
+         `t >= 4`= biomasa,
+         `t >= 2 (L)`= biomasa_litera.x,
+         `t >= 3 (L)`= biomasa_litera.y,
+         `t >= 4 (L)`= biomasa_litera) |> 
+  dplyr::select(-c(layer, masa_total_humedo_lancha_kg, area_capturada_M2)) |> 
+  mutate(id = str_remove_all(id, "JCFINP2505"))
+
+biomasa_promedio_tipo3 <- mean(tbl_biomasa_sargazo$`t >= 3`, na.rm = T)
+biomasa_promedio_tipo3_l <- mean(tbl_biomasa_sargazo$`t >= 3 (L)`, na.rm = T)
+
+```
+
+
+##### Estimación de biomasa *in situ* y  cálculo del porcentaje de ocupación por tipología de las balsas de sargazo
+
+
+```{r}
+#| label: tbl-estimacion-biomasa-poligonos
+#| tbl-cap: !expr paste0("Biomasa en toneladas (t) de sargazo holopelágico con RF ", pie_fig)
+#| include: false
+
+tbl_biomasa_sargazo |> 
+  bind_rows(tibble(id = "Total",
+                    `Peso seco kg` = sum(tbl_biomasa_sargazo$`Peso seco`, na.rm = T),
+                    area_km2 = sum(tbl_biomasa_sargazo$area_m2, na.rm = T),
+                    `t >= 2` = mean(tbl_biomasa_sargazo$`t >= 2`, na.rm = T),
+                    `t >= 2 (L)` = mean(tbl_biomasa_sargazo$`t >= 2 (L)`, na.rm = T),
+                    `t >= 3` = biomasa_promedio_tipo3,
+                    `t >= 3 (L)` = biomasa_promedio_tipo3_l,
+                    `t >= 4` = mean(tbl_biomasa_sargazo$`t >= 4`, na.rm = T),
+                    `t >= 4 (L)` = mean(tbl_biomasa_sargazo$`t >= 4 (L)`, na.rm = T)
+                    )
+             ) |> 
+  kableExtra::kbl(font_size = 6, digits = 1)
+
+```
+
+
+```{r}
+#| label: estimacion-biomasa-idw
+
+poligono_tipologia2_idw <- estimar_biomasa_poligonos(rast_idw, 2, poligonos_lancha, masa_total_seco_lancha_kg)
+
+poligono_tipologia3_idw <- estimar_biomasa_poligonos(rast_idw, 3, poligonos_lancha, masa_total_seco_lancha_kg) 
+
+poligono_tipologia4_idw <- estimar_biomasa_poligonos(rast_idw, 4, poligonos_lancha, masa_total_seco_lancha_kg)
+
+tbl_biomasa_sargazo_idw <- poligono_tipologia2_idw |> 
+  left_join(st_drop_geometry(dplyr::select(poligono_tipologia3_idw, id, biomasa, biomasa_litera)),
+            by = c("id" = "id")) |> 
+  left_join(st_drop_geometry(dplyr::select(poligono_tipologia4_idw, id, biomasa, biomasa_litera)), 
+            by = c("id" = "id")) |> 
+  st_drop_geometry() |> 
+  mutate(area_m2 = area_m2/1000000) |> 
+  rename( `Peso seco kg` = masa_total_seco_lancha_kg, 
+          area_km2 = area_m2, 
+         `t >= 2`= biomasa.x,
+         `t >= 3`= biomasa.y,
+         `t >= 4`= biomasa,
+         `t >= 2 (L)`= biomasa_litera.x,
+         `t >= 3 (L)`= biomasa_litera.y,
+         `t >= 4 (L)`= biomasa_litera) |> 
+  dplyr::select(-c(layer, masa_total_humedo_lancha_kg, area_capturada_M2)) |> 
+  mutate(id = str_remove_all(id, "JCFIMP2505"))
+
+biomasa_promedio_tipo3_idw <- mean(tbl_biomasa_sargazo_idw$`t >= 3`, na.rm = T)
+biomasa_promedio_tipo3_l_idw <- mean(tbl_biomasa_sargazo_idw$`t >= 3 (L)`, na.rm = T)
+
+```
+
+
+```{r}
+#| label: tbl-estimacion-biomasa-poligonos-idw
+#| tbl-cap: !expr paste0("Biomasa de sargazo holopelágico con IDW ", pie_fig)
+#| include: false
+
+tbl_biomasa_sargazo_idw |> 
+  bind_rows(tibble(id = "Total",
+                    `Peso seco kg` = sum(tbl_biomasa_sargazo_idw$`Peso seco`, na.rm = T),
+                    area_km2 = sum(tbl_biomasa_sargazo_idw$area_m2, na.rm = T),
+                    `t >= 2` = mean(tbl_biomasa_sargazo_idw$`t >= 2`, na.rm = T),
+                    `t >= 2 (L)` = mean(tbl_biomasa_sargazo_idw$`t >= 2 (L)`, na.rm = T),
+                    `t >= 3` = biomasa_promedio_tipo3_idw,
+                    `t >= 3 (L)` = biomasa_promedio_tipo3_l_idw,
+                    `t >= 4` = mean(tbl_biomasa_sargazo_idw$`t >= 4`, na.rm = T),
+                    `t >= 4 (L)` = mean(tbl_biomasa_sargazo_idw$`t >= 4 (L)`, na.rm = T)
+                    )
+             ) |> 
+  kableExtra::kbl(font_size = 6, digits = 1)
+
+```
+
+
+```{r}
+#| label: estimacion-biomasa-porcentaje-aleatorio
+
+porcentaje_1_2 <- data_proporcion_tipologias_summ_day_tipo2$porcentaje_tipo[1]
+porcentaje_2_3 <- data_proporcion_tipologias_summ_day_tipo2$porcentaje_tipo[2]
+porcentaje_3_4 <- data_proporcion_tipologias_summ_day_tipo2$porcentaje_tipo[3]
+porcentaje_sup4 <- data_proporcion_tipologias_summ_day_tipo2$porcentaje_tipo[4]
+
+rast_idw2 <- app(rast_idw, fun = procesar_pixeles, p_1_a_2 = porcentaje_1_2,
+                 p_2_a_3 = porcentaje_2_3, p_3_a_4 = porcentaje_3_4, p_4 = porcentaje_sup4)
+pred2 <- app(pred, fun = procesar_pixeles, p_1_a_2 = porcentaje_1_2,
+             p_2_a_3 = porcentaje_2_3, p_3_a_4 = porcentaje_3_4, p_4 = porcentaje_sup4)
+
+#hexagonos <- st_read("../capas/shp/poligono_leslie.gpkg")
+
+biomasa_rf <- ((cellSize(pred2, unit="m") * interpolacion_kg_sargazo)*(pred2 > 0))/1000
+#biomasa_rf <- terra::crop(biomasa_rf, hexagonos, mask = T) 
+biomasa_idw <- ((cellSize(rast_idw2, unit="m") * interpolacion_kg_sargazo)*(rast_idw2 > 0))/1000
+#biomasa_idw <- terra::crop(biomasa_idw, hexagonos, mask = T)
+
+df_biomasa_rf <- as.data.frame(biomasa_rf, xy = T)
+names(df_biomasa_rf) <- c("x", "y", "layer")
+df_biomasa_rf <- df_biomasa_rf |> 
+  dplyr::filter(layer > 0)
+
+df_biomasa_idw <- as.data.frame(biomasa_idw, xy = T)
+names(df_biomasa_idw) <- c("x", "y", "layer")
+df_biomasa_idw <- df_biomasa_idw |> 
+  dplyr::filter(layer > 0)
+
+
+df_pred2 <- as.data.frame(pred2, xy = T)
+names(df_pred2) <- c("x", "y", "layer")
+
+df_rast_idw2 <- as.data.frame(rast_idw2, xy = T)
+names(df_rast_idw2) <- c("x", "y", "layer")
+
+df_pred2 <- df_pred2 |> 
+  mutate(Metódo = "RF")
+
+df_rast_idw2 <- df_rast_idw2 |> 
+  mutate(Metódo = "IDW")
+
+df_interpolacion_aleatorio <- rbind(df_pred2, df_rast_idw2) |> 
+   dplyr::filter(layer > 0)
+
+area_rf <- (pred2 > 0) * (cellSize(pred2, unit="m"))
+
+df_area_rf <- as.data.frame(area_rf, xy = T) |> 
+  dplyr::filter(lyr.1 > 0)
+
+area_rast_idw2 <- (rast_idw2 > 0) * (cellSize(rast_idw2, unit="m"))
+
+df_area_rast_idw2 <- as.data.frame(area_rast_idw2, xy = T) |> 
+  dplyr::filter(lyr.1 > 0)
+
+#ggplot(data = df_biomasa_rf, aes(x = layer)) + geom_histogram()
+#ggplot(data = df_biomasa_idw, aes(x = layer)) + geom_histogram()
+
+```
+
+
+```{r}
+#| label: intervalos-confianza-biomasa
+
+set.seed(123)  
+
+n_boot <- 10000  # número de réplicas
+
+boot_totals_rf <- replicate(n_boot, {
+  muestra <- sample(df_biomasa_rf$layer, size = length(df_biomasa_rf$layer), replace = TRUE)
+  sum(muestra)
+})
+
+# Intervalo de confianza al 95% (percentiles)
+IC95_rf <- quantile(boot_totals_rf, probs = c(0.025, 0.975))
+
+boot_totals_idw <- replicate(n_boot, {
+  muestra <- sample(df_biomasa_idw$layer, size = length(df_biomasa_idw$layer), replace = TRUE)
+  sum(muestra)
+})
+
+IC95_idw <- quantile(boot_totals_idw, probs = c(0.025, 0.975))
+
+tbl_biomasa_sargazo_metodos <- tibble(Fuente = c("CONABIO", "CONABIO", "SENTINEL 2",
+                                                 "IMIPAS", "IMIPAS"),
+                                      Producto = c("Satelital",
+                                                 "Área satelital", 
+                                                 "Área satelital",
+                                                 "Muestreo",
+                                                 "Muestreo"),
+                                      Método = c("Satelital",
+                                                 "Píxel", 
+                                                 "Píxel",
+                                                 "RF",
+                                                 "IDW"),
+                                      `Área km2` = c(split_digit(global(area_size_pixel_conabio, c("sum"), na.rm=TRUE)), 
+                                                     split_digit(global(area_size_pixel_conabio, c("sum"), na.rm=TRUE)),
+                                                     split_digit(global(area_size_pixel_sentinel, c("sum"), na.rm=TRUE)),
+                                                     split_digit(sum(df_area_rf$lyr.1)/1000000),
+                                                     split_digit(sum(df_area_rast_idw2$lyr.1)/1000000)
+),
+                                      `Biomasa t` = c(
+                                        split_digit(as.numeric(global(stack_sargazo_sum, c("sum"), na.rm=TRUE))),
+                                        split_digit(as.numeric(global(biomasa_area_conabio_resam, c("sum"), na.rm=TRUE))),
+                                        split_digit(as.numeric(global(biomasa_sentinel, c("sum"), na.rm=TRUE))), 
+                                  split_digit(as.numeric(global(biomasa_rf, c("sum"), na.rm=TRUE))),
+                                  split_digit(as.numeric(global(biomasa_idw, c("sum"), na.rm=TRUE)))
+                                                      ),
+                                  `Intervalo de confianza` = c("",
+                                         "",
+                                         "", 
+                                         paste0(split_digit(IC95_rf[[1]]), " - ", split_digit(IC95_rf[[2]])),
+                                         paste0(split_digit(IC95_idw[[1]]), " - ", split_digit(IC95_idw[[2]])))
+                                       )
+
+```
+
+
+El tamaño del píxel de la interpolación y predicción es de aproximadamente ~500 m por lado, es decir un área de ~250000 m^2^. La predicción e interpolación de la tipología de las balsas de sargazo en el área de estudio asumen que estas se presentan de manera continua sobre la superficie del mar. Sin embargo, en la práctica eso no ocurre debido a la superficie que ocupan cada una de las tipologías. Por lo tanto, se consideraron porcentajes de las tipologías. Para la tipología I se seleccionaron aleatoriamente el `r porcentaje_1_2`% de pixeles, la II se seleccionaron aleatoriamente el `r porcentaje_2_3`% de pixeles, para la III el `r porcentaje_3_4`% mientras que de las tipologías mayores a IV se consideró el `r porcentaje_sup4`% de las celdas (@fig-tipologia-aleatorio-rf-idw).
+
+
+```{r}
+#| label: estimacion-biomasa-area-barrida
+
+res_barrida <- area_barrida(data_proporcion_tipologias_summ_day, A_total_km2, captura_transecto)
+
+```
+
+
+```{r}
+#| label: fig-tipologia-aleatorio-rf-idw
+#| fig-cap: !expr paste0("Distribución de la tipología de sargazo de la interpolación IDW y la predicción RF ", pie_fig)
+
+ggplot() +
+  geom_sf(data = mexico) +
+  geom_raster(data = df_interpolacion_aleatorio, aes(x = x, y = y, fill = layer)) +
+  scale_fill_gradientn(colours = paleta_chla,
+                       guide = guide_colorbar(barheight = unit(0.9, "npc"))
+                       ) +
+  geom_sf(data = poligonos_lancha, alpha = 0) +
+  geom_sf(data = data_biologia_lancha_summ_sf) +
+  coord_sf(xlim = st_bbox(poligono)[c(1,3)],
+           ylim = st_bbox(poligono)[c(2,4)]
+           ) +
+  scale_x_continuous(breaks = seq(round(st_bbox(area_estudio_sf)[[1]],1),
+                                round(st_bbox(area_estudio_sf)[[3]],1), 
+                                sep_lon)) +
+  ggspatial::annotation_scale(location = "bl", 
+    width_hint = 0.5,
+    style = "ticks",           
+    line_width = 1,       
+    pad_x = unit(0.5, "cm"), 
+    pad_y = unit(0.5, "cm")
+    ) +  
+  ggspatial::annotation_north_arrow(location = "tr",
+    which_north = "true",
+    style = ggspatial::north_arrow_minimal,  
+    height = unit(0.6, "cm"),
+    width = unit(0.6, "cm")) + 
+  labs(fill = "Tipología") +
+  facet_wrap(~ Metódo) +
+  theme_map_main(legend.key.width = unit(0.2, "cm"),
+                 legend.box.spacing = margin(b = 0.1, l=0.1, t=0.1, r=0.1))
+```
+
+
+Con la predicción de RF los valores de los pixeles oscilaron entre `r split_digit(min(df_biomasa_rf$layer))` y `r split_digit(max(df_biomasa_rf$layer))` t, con un promedio de `r split_digit(mean(df_biomasa_rf$layer))` y desviación estándar de `r split_digit(sd(df_biomasa_rf$layer))` t y una biomasa total de **`r split_digit(global(biomasa_rf, c("sum"), na.rm=TRUE))`** t en un área de **`r split_digit(sum(df_area_rf$lyr.1)/1000000)`** km^2^. Por otro lado, con la interpolación IDW los valores de las celdas fluctuaron entre `r split_digit(min(df_biomasa_idw$layer))` y `r split_digit(max(df_biomasa_idw$layer))` t, con un promedio de `r split_digit(mean(df_biomasa_idw$layer))` y desviación estándar de `r split_digit(sd(df_biomasa_idw$layer))` t y una biomasa total de **`r split_digit(global(biomasa_idw, c("sum"), na.rm=TRUE))`** t en una superficie de **`r split_digit(sum(df_area_rast_idw2$lyr.1)/1000000)`** km^2^ (@tbl-estimacion-biomasa-tabla-general). La biomasa estimada por el metódo de area barrida fue de **`r split_digit(as.numeric(res_barrida$biomasa_t))`** t.
+
+
+```{r}
+#| label: tbl-estimacion-biomasa-tabla-general
+#| tbl-cap:  !expr paste0("Estimación de biomasa de sargazo holopelágico ", pie_fig)
+
+tbl_biomasa_sargazo_metodos |> 
+  kableExtra::kbl()
+
+```
+
+
+
+## Discusión
+{{< include 04_Discusion.qmd >}}
+
+
+## Conclusiones
+{{< include 05_Conclusiones.qmd >}}
+
+
+\appendix
+## Anexos
+
+\backmatter
+## Literatura citada
