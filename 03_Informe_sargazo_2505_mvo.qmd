@@ -1214,8 +1214,9 @@ commas <- function(x) {
   str_flatten(x, collapse = ", ", last = " y ")
 }
 
-split_digit <- function(x) {
-  format(round(x,2), big.mark = ",", decimal.mark = ".", nsmall = 2) |> 
+split_digit <- function(x, decimales = 2) {
+  numero <- round(x, decimales)
+  format(numero, big.mark = ",", decimal.mark = ".") |> 
     as.character()
 }
 
@@ -3386,11 +3387,6 @@ La suma de las imágenes satelitales (MODIS) durante el periodo de investigació
 lista_imgs_conabio <- list.files("../../../2025/JCFINP2505/capas/raster/sargazo_conabio",
                                  pattern = ".tif", full.names = T) 
 
-repli <- seq(1,length(lista_imgs_conabio), by = 5)
-
-lista_imgs_conabio <- lista_imgs_conabio[repli]
-
-
 lista_imgs_conabio2 <- lista_imgs_conabio |> 
   basename() |> 
   str_replace_all(c("SIMAR_MEAN-7days-BS-MODIS_" = "", "_L3_1km.tif"="")) |> 
@@ -3411,6 +3407,9 @@ stack_sargazo_mean <- stack_sargazo |>
 stack_sargazo_sum <- stack_sargazo |> 
   sum(na.rm = T)
 
+stack_sargazo_metod_conabio <- app(stack_sargazo, fun = max, na.rm = TRUE)
+names(stack_sargazo_metod_conabio) <- "sum"
+
 #rm(lista_imgs_conabio2)
 #rm(lista_imgs_conabio)
 #rm(df_lista_imgs_conabio)
@@ -3427,7 +3426,7 @@ data_sargazo_conabio_poligonos <- terra::intersect(data_sargazo_conabio_sf,
                                                    vect(poligonos_lancha)) |> 
   st_as_sf()
 
-writeRaster(stack_sargazo_sum, "../capas/stack_sargazo_sum.tif", overwrite = TRUE)
+writeRaster(stack_sargazo_metod_conabio, "../capas/stack_sargazo_metod_conabio.tif", overwrite = TRUE)
 
 ```
 
@@ -3435,7 +3434,7 @@ writeRaster(stack_sargazo_sum, "../capas/stack_sargazo_sum.tif", overwrite = TRU
 ```{r}
 #| label: sargazo-conabio-periodo-estudio
 
-df_stack_sargazo <- as.data.frame(stack_sargazo_sum, xy = T) |> 
+df_stack_sargazo <- as.data.frame(stack_sargazo_metod_conabio, xy = T) |> 
   dplyr::filter(sum > 0)
 
 fai_sentinel_clip <- fai_sentinel |> 
@@ -3582,7 +3581,7 @@ area_size_pixel_conabio <- size_pixel_conabio*stack_sargazo_sum_pos
 ```
 
 
-El promedio de las imágenes satelitales del sensor MODIS (CONABIO) durante el periodo de estudio (29 de mayo al 11 de junio de 2025), los valores de los pixeles oscilaron entre `r commas(split_digit(global(stack_sargazo_mean, c("min", "max"), na.rm=TRUE)))` t, con una media y desviación estándar de `r commas(split_digit(global(stack_sargazo_mean, c("mean", "sd"), na.rm=TRUE)))` t respectivamente, y una biomasa total de **`r split_digit(global(stack_sargazo_mean, c("sum"), na.rm=TRUE))`** t en un área de **`r split_digit(global(area_size_pixel_conabio, c("sum"), na.rm=TRUE))`** km^2^. Por otro lado, la suma de las imágenes satelitales (MODIS-CONABIO) durante el periodo de investigación, los valores de las celdas fluctuaron entre `r commas(split_digit(global(stack_sargazo_sum, c("min", "max"), na.rm=TRUE)))` t, con un promedio y desviación estándar de `r commas(split_digit(global(stack_sargazo_sum, c("mean","sd"), na.rm=TRUE)))` respectivamente y una biomasa total de **`r split_digit(global(stack_sargazo_sum, c("sum"), na.rm=TRUE))`** t (`r split_digit(global(area_size_pixel_conabio, c("sum"), na.rm=TRUE))` km^2^).
+El promedio de las imágenes satelitales del sensor MODIS (CONABIO) durante el periodo de estudio (29 de mayo al 11 de junio de 2025), los valores de los pixeles oscilaron entre `r commas(split_digit(global(stack_sargazo_mean, c("min", "max"), na.rm=TRUE)))` t, con una media y desviación estándar de `r commas(split_digit(global(stack_sargazo_mean, c("mean", "sd"), na.rm=TRUE)))` t respectivamente, y una biomasa total de **`r split_digit(global(stack_sargazo_mean, c("sum"), na.rm=TRUE))`** t en un área de **`r split_digit(global(area_size_pixel_conabio, c("sum"), na.rm=TRUE))`** km^2^. Por otro lado, la suma de las imágenes satelitales (MODIS-CONABIO) durante el periodo de investigación, los valores de las celdas fluctuaron entre `r commas(split_digit(global(stack_sargazo_sum, c("min", "max"), na.rm=TRUE)))` t, con un promedio y desviación estándar de `r commas(split_digit(global(stack_sargazo_sum, c("mean","sd"), na.rm=TRUE)))` respectivamente y una biomasa total de **`r split_digit(global(stack_sargazo_sum, c("sum"), na.rm=TRUE))`** t (`r split_digit(global(area_size_pixel_conabio, c("sum"), na.rm=TRUE))` km^2^). Con el método que realiza la CONABIO, los pixeles variaron entre `r commas(split_digit(global(stack_sargazo_metod_conabio, c("min", "max"), na.rm=TRUE), 0))` t, con un promedio de `r split_digit(global(stack_sargazo_metod_conabio, c("mean"), na.rm=TRUE), 0)` t y una desviación estándar de `r split_digit(global(stack_sargazo_metod_conabio, c("sd"), na.rm=TRUE), 0)` t, así como una biomasa total de **`r split_digit(global(stack_sargazo_metod_conabio, c("sum"), na.rm=TRUE), 0)`** t en una superficie de `r split_digit(global(area_size_pixel_conabio, c("sum"), na.rm=TRUE), 0)`  km^2^.
 
 
 ```{r}
@@ -3865,19 +3864,22 @@ boot_totals_idw <- replicate(n_boot, {
 
 IC95_idw <- quantile(boot_totals_idw, probs = c(0.025, 0.975))
 
-tbl_biomasa_sargazo_metodos <- tibble(Fuente = c("CONABIO", "CONABIO", "SENTINEL 2",
+tbl_biomasa_sargazo_metodos <- tibble(Fuente = c("CONABIO", "CONABIO", "CONABIO", "SENTINEL 2",
                                                  "IMIPAS", "IMIPAS"),
                                       Producto = c("Satelital",
+                                                   "Satelital",
                                                  "Área satelital", 
                                                  "Área satelital",
                                                  "Muestreo",
                                                  "Muestreo"),
                                       Método = c("Satelital",
+                                                 "Satelital",
                                                  "Píxel", 
                                                  "Píxel",
                                                  "RF",
                                                  "IDW"),
-                                      `Área km2` = c(split_digit(global(area_size_pixel_conabio, c("sum"), na.rm=TRUE)), 
+                                      `Área km2` = c(split_digit(global(area_size_pixel_conabio, c("sum"), na.rm=TRUE)),
+                                                     split_digit(global(area_size_pixel_conabio, c("sum"), na.rm=TRUE)), 
                                                      split_digit(global(area_size_pixel_conabio, c("sum"), na.rm=TRUE)),
                                                      split_digit(global(area_size_pixel_sentinel, c("sum"), na.rm=TRUE)),
                                                      split_digit(sum(df_area_rf$lyr.1)/1000000),
@@ -3885,12 +3887,14 @@ tbl_biomasa_sargazo_metodos <- tibble(Fuente = c("CONABIO", "CONABIO", "SENTINEL
 ),
                                       `Biomasa t` = c(
                                         split_digit(as.numeric(global(stack_sargazo_sum, c("sum"), na.rm=TRUE))),
+                                        split_digit(global(stack_sargazo_metod_conabio, c("sum"), na.rm=TRUE), 0),
                                         split_digit(as.numeric(global(biomasa_area_conabio_resam, c("sum"), na.rm=TRUE))),
                                         split_digit(as.numeric(global(biomasa_sentinel, c("sum"), na.rm=TRUE))), 
                                   split_digit(as.numeric(global(biomasa_rf, c("sum"), na.rm=TRUE))),
                                   split_digit(as.numeric(global(biomasa_idw, c("sum"), na.rm=TRUE)))
                                                       ),
                                   `Intervalo de confianza` = c("",
+                                                               "",
                                          "",
                                          "", 
                                          paste0(split_digit(IC95_rf[[1]]), " - ", split_digit(IC95_rf[[2]])),
