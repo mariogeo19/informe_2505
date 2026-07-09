@@ -1314,7 +1314,7 @@ cv_kfolds <- function(data, variable_inter){
     test_sp <- as_Spatial(test)
     
     # 1. IDW
-    idw_pred <- idw(fml, train_sp, test_sp, idp = 5)$var1.pred
+    idw_pred <- idw(fml, train_sp, test_sp, idp = 2)$var1.pred
     resultados <- rbind(resultados, data.frame(metodo = "IDW", observado = test$variable, predicho = idw_pred, error = idw_pred - test$variable))
     
     # 2. Kriging
@@ -2257,7 +2257,12 @@ data_biologia_lancha_summ_sf <- list_lancha_summ_sf_loc$datos_sf_point |>
                                               estado, dist_km)),
  dist_costa_km = dist_km, estado_costa = estado)
  )
+
+data_biologia_lancha_summ_sf <- data_biologia_lancha_summ_sf |> 
+  mutate(Survey = parse_number(crucero))
+
 write_sf(data_biologia_lancha_summ_sf, paste0("../capas/output/data_biologia_lancha_summ_sf_",parse_number(crucero),".gpkg"))
+
 ```
 
 
@@ -2407,8 +2412,8 @@ vi_df <- vi_df |>
 pred = terra::predict(raster::stack(stack_variables_ogc), model = autotuner_rf, fun = predict)
 
 #saveRDS(autotuner_rf, "datos/RF_OGC_nasc_cps_base.rds")
-writeRaster(pred,filename = paste0("../capas/rf_prediction_",tolower(crucero), ".tif"), overwrite = TRUE)
-
+writeRaster(pred,filename = paste0("../capas/rf_prediction_",parse_number(crucero), ".tif"), overwrite = TRUE)
+write.csv(mutate(vi_df, Survey = parse_number(crucero)), paste0("../datos/output/vi_df_",parse_number(crucero), ".csv" ), row.names = F, fileEncoding = "latin1")
 ```
 
 
@@ -2565,7 +2570,7 @@ En total, se registraron `r nrow(data_fotos_sargazo_sf_dist_loc_costa)` fotograf
 kbl(tbl_fotos_sargazo_summ, booktabs = T) |> 
   kable_styling(font_size = 7)
 
-write.csv(tbl_fotos_sargazo_summ, "../datos/output/tbl_fotos_sargazo_summ.csv", row.names = F)
+write.csv(tbl_fotos_sargazo_summ, paste0("../datos/output/tbl_fotos_sargazo_summ_",parse_number(crucero),".csv"), row.names = F, fileEncoding = "latin1")
 ```
 
 
@@ -2631,9 +2636,9 @@ La correlación de *Spearman* de la tipología de las balsas de sargazo y las va
 
 correlacion <- round(cor(rename(data_fotos_sargazo_sf_mod, Tipología = "tipo"), method = "spearman"), 1)
 
-png(filename = "../fig/fig-matriz-corr-spearman.png", width = 12, height = 12, units = "cm", res = 500)
+#png(filename = "../fig/fig-matriz-corr-spearman.png", width = 12, height = 12, units = "cm", res = 500)
 corrplot::corrplot(correlacion, method="number", type="upper", number.cex = 0.5, tl.cex = 0.5, cl.cex = 0.5)
-dev.off()
+#dev.off()
 
 ```
 
@@ -2706,7 +2711,7 @@ interpolacion_kg_sargazo[is.na(interpolacion_kg_sargazo)] <- relleno[is.na(inter
 round((mod_vgm_normal$psill[1] * 100)/(mod_vgm_normal$psill[1] + mod_vgm_normal$psill[2]))
 
 writeRaster(interpolacion_kg_sargazo, "../capas/interpolacion_kg_sargazo.tif", overwrite = TRUE)
-
+kriging_result_kg = autoKrige(masa_total_seco_lancha_kg ~ 1, st_transform(data_biologia_lancha_summ_sf, crs = 6362))
 ```
 
 La validación cruzada espacial para la predicción de la tipología de las balsas de sargazo mostró que el algoritmo RF arrojó un RMSE de `r tbl_hiperparametros$RMSE` mientras que el método `r tbl_spatial_cv$metodo[1]` fue de `r round(tbl_spatial_cv$RMSE[1], 1)`. Por otro lado, la validación cruzada para la interpolación de los kilogramos de peso húmedo del sargazo holopelágico mostró que el método `r tbl_cv$metodo[1]` arrojó el RMSE más bajo `r  round(tbl_cv$RMSE[1], 1)`. El variograma presentó un rango de 125 km.
@@ -2893,7 +2898,7 @@ kableExtra::kbl(dplyr::select(tbl_fotos_sargazo_loc_costa_var_rf, -condicion_asi
     align = "c", booktabs = T) |> 
   kable_styling(font_size = 7)
 
-write.csv(dplyr::select(tbl_fotos_sargazo_loc_costa_var_rf, -condicion_asimetria, -condicion_curtosis), "../datos/output/tbl_fotos_sargazo_loc_costa_var_rf.csv", row.names = F)
+write.csv(dplyr::select(tbl_fotos_sargazo_loc_costa_var_rf, -condicion_asimetria, -condicion_curtosis), paste0("../datos/output/tbl_fotos_sargazo_loc_costa_var_rf_",parse_number(crucero),".csv"), row.names = F, fileEncoding = "latin1")
 
 ```
 
@@ -3521,12 +3526,40 @@ gridExtra::grid.arrange(fig_map_sargazo_conabio, fig_map_sargazo_sentinel, nrow 
 
 #### Estimación de biomasa de sargazo holopelágico en el mar Caribe mexicano
 
-La captura del osciló entre `r min(data_biologia_lancha_summ_sf$masa_total_seco_lancha_kg)` y `r max(data_biologia_lancha_summ_sf$masa_total_seco_lancha_kg)` kg/m^2^ con un promedio de `r round(mean(data_biologia_lancha_summ_sf$masa_total_seco_lancha_kg),2)` kg/m^2^ y una desviación estandar de `r sd(data_biologia_lancha_summ_sf$masa_total_seco_lancha_kg)` kg/m^2^. La distribución espacial de la captura de sargazo mostró que el mayor valor (`r arrange(data_biologia_lancha_summ_sf, desc(masa_total_seco_lancha_kg))$masa_total_seco_lancha_kg[1]` kg/m^2^) se reportó a `r arrange(data_biologia_lancha_summ_sf, desc(masa_total_seco_lancha_kg))$dist_cost[1]` km de la costa, cerca de *`r arrange(data_biologia_lancha_summ_sf, desc(masa_total_seco_lancha_kg))$nom_loc[1]`* perteneciente al municipio de `r arrange(data_biologia_lancha_summ_sf, desc(masa_total_seco_lancha_kg))$nom_mun[1]` (`r arrange(data_biologia_lancha_summ_sf, desc(masa_total_seco_lancha_kg))$nom_ent[1]`). Las densidades más grandes de sargazo se presentaron en las inmediaciones de la corriente de Yucatán mientras que la más baja (`r arrange(data_biologia_lancha_summ_sf, masa_total_seco_lancha_kg)$masa_total_seco_lancha_kg[1]` kg/m^2^) al este del Atolón Banco Chinchorro.  En la mayor parte de la zona de estudio la captura de sargazo osciló entre 9 y 10 kg/m^2^ (@fig-kg-m2-sargazo-in-situ).
+La captura del osciló entre `r min(data_biologia_lancha_summ_sf$masa_total_seco_lancha_kg)` y `r max(data_biologia_lancha_summ_sf$masa_total_seco_lancha_kg)` kg/m^2^ con un promedio de `r round(mean(data_biologia_lancha_summ_sf$masa_total_seco_lancha_kg),2)` kg/m^2^ y una desviación estándar de `r sd(data_biologia_lancha_summ_sf$masa_total_seco_lancha_kg)` kg/m^2^. La distribución espacial de la captura de sargazo mostró que el mayor valor (`r arrange(data_biologia_lancha_summ_sf, desc(masa_total_seco_lancha_kg))$masa_total_seco_lancha_kg[1]` kg/m^2^) se reportó a `r arrange(data_biologia_lancha_summ_sf, desc(masa_total_seco_lancha_kg))$dist_cost[1]` km de la costa, cerca de *`r arrange(data_biologia_lancha_summ_sf, desc(masa_total_seco_lancha_kg))$nom_loc[1]`* perteneciente al municipio de `r arrange(data_biologia_lancha_summ_sf, desc(masa_total_seco_lancha_kg))$nom_mun[1]` (`r arrange(data_biologia_lancha_summ_sf, desc(masa_total_seco_lancha_kg))$nom_ent[1]`). Las densidades más grandes de sargazo se presentaron en las inmediaciones de la corriente de Yucatán mientras que la más baja (`r arrange(data_biologia_lancha_summ_sf, masa_total_seco_lancha_kg)$masa_total_seco_lancha_kg[1]` kg/m^2^) al este del Atolón Banco Chinchorro.  En la mayor parte de la zona de estudio la captura de sargazo osciló entre 9 y 10 kg/m^2^ (@fig-kg-m2-sargazo-in-situ).
+
+```{r}
+#| label: tbl-summary-kgm2
+#| tbl-cap: !expr paste0("Estadísticas descriptivas de la captura kilogramos por metro cuadrado de sargazo holopelágico ", pie_fig)
+
+tbl_capt_kgm2 <- data_biologia_lancha_summ_sf |> 
+  st_drop_geometry() |> 
+  mutate(Survey = parse_number(crucero)) |> 
+  group_by(Survey) |> 
+  summarise(`Obs.` = n(),
+            `Mín.` = round(min(masa_total_seco_lancha_kg, na.rm = TRUE), 2),
+            `Q1` = round(quantile(masa_total_seco_lancha_kg, 0.25, na.rm = TRUE), 2),
+            Media = round(mean(masa_total_seco_lancha_kg, na.rm = TRUE),2),
+            Mediana = round(median(masa_total_seco_lancha_kg, na.rm = TRUE),2),
+            Varianza = round(var(masa_total_seco_lancha_kg, na.rm = TRUE),2),
+            SD = round(sd(masa_total_seco_lancha_kg, na.rm = TRUE),2),
+            Q3 = round(quantile(masa_total_seco_lancha_kg, 0.75, na.rm = TRUE), 2),
+            `Máx.` = round(max(masa_total_seco_lancha_kg, na.rm = TRUE)),
+            `Asimetría` = round(psych::skew(masa_total_seco_lancha_kg),2),
+            Curtosis = round(psych::kurtosi(masa_total_seco_lancha_kg),2),
+            .groups = "drop")
+
+tbl_capt_kgm2 |>
+  kableExtra::kbl()
+
+write.csv(tbl_capt_kgm2, paste0("../datos/output/tbl_capt_kgm2_",parse_number(crucero),".csv"), row.names = F, fileEncoding = "latin1")
+
+```
 
 
 ```{r}
 #| label: fig-kg-m2-sargazo-in-situ
-#| fig-cap: !expr paste0("Distribución de la captura de sargazo holopelágico ", pie_fig)
+#| fig-cap: !expr paste0("Distribución de la captura kilogramos por metro cuadrado de sargazo holopelágico ", pie_fig)
 
 niveles <- seq(from = floor(minmax(interpolacion_kg_sargazo)[1]),   
                to   = ceiling(minmax(interpolacion_kg_sargazo)[2]), 
@@ -3581,7 +3614,7 @@ area_size_pixel_conabio <- size_pixel_conabio*stack_sargazo_sum_pos
 ```
 
 
-El promedio de las imágenes satelitales del sensor MODIS (CONABIO) durante el periodo de estudio (29 de mayo al 11 de junio de 2025), los valores de los pixeles oscilaron entre `r commas(split_digit(global(stack_sargazo_mean, c("min", "max"), na.rm=TRUE)))` t, con una media y desviación estándar de `r commas(split_digit(global(stack_sargazo_mean, c("mean", "sd"), na.rm=TRUE)))` t respectivamente, y una biomasa total de **`r split_digit(global(stack_sargazo_mean, c("sum"), na.rm=TRUE))`** t en un área de **`r split_digit(global(area_size_pixel_conabio, c("sum"), na.rm=TRUE))`** km^2^. Por otro lado, la suma de las imágenes satelitales (MODIS-CONABIO) durante el periodo de investigación, los valores de las celdas fluctuaron entre `r commas(split_digit(global(stack_sargazo_sum, c("min", "max"), na.rm=TRUE)))` t, con un promedio y desviación estándar de `r commas(split_digit(global(stack_sargazo_sum, c("mean","sd"), na.rm=TRUE)))` respectivamente y una biomasa total de **`r split_digit(global(stack_sargazo_sum, c("sum"), na.rm=TRUE))`** t (`r split_digit(global(area_size_pixel_conabio, c("sum"), na.rm=TRUE))` km^2^). Con el método que realiza la CONABIO, los pixeles variaron entre `r commas(split_digit(global(stack_sargazo_metod_conabio, c("min", "max"), na.rm=TRUE), 0))` t, con un promedio de `r split_digit(global(stack_sargazo_metod_conabio, c("mean"), na.rm=TRUE), 0)` t y una desviación estándar de `r split_digit(global(stack_sargazo_metod_conabio, c("sd"), na.rm=TRUE), 0)` t, así como una biomasa total de **`r split_digit(global(stack_sargazo_metod_conabio, c("sum"), na.rm=TRUE), 0)`** t en una superficie de `r split_digit(global(area_size_pixel_conabio, c("sum"), na.rm=TRUE), 0)`  km^2^.
+El promedio de las imágenes satelitales del sensor MODIS (CONABIO) durante el periodo de estudio (29 de mayo al 11 de junio de 2025), los valores de los pixeles oscilaron entre `r commas(split_digit(global(stack_sargazo_mean, c("min", "max"), na.rm=TRUE)))` t, con una media y desviación estándar de `r commas(split_digit(global(stack_sargazo_mean, c("mean", "sd"), na.rm=TRUE)))` t respectivamente, y una biomasa total de **`r split_digit(global(stack_sargazo_mean, c("sum"), na.rm=TRUE),0)`** t en un área de **`r split_digit(global(area_size_pixel_conabio, c("sum"), na.rm=TRUE),0)`** km^2^. Por otro lado, la suma de las imágenes satelitales (MODIS-CONABIO) durante el periodo de investigación, los valores de las celdas fluctuaron entre `r commas(split_digit(global(stack_sargazo_sum, c("min", "max"), na.rm=TRUE)))` t, con un promedio y desviación estándar de `r commas(split_digit(global(stack_sargazo_sum, c("mean","sd"), na.rm=TRUE)))` respectivamente y una biomasa total de **`r split_digit(global(stack_sargazo_sum, c("sum"), na.rm=TRUE),0)`** t (`r split_digit(global(area_size_pixel_conabio, c("sum"), na.rm=TRUE),0)` km^2^). Con el método que realiza la CONABIO, los pixeles variaron entre `r commas(split_digit(global(stack_sargazo_metod_conabio, c("min", "max"), na.rm=TRUE), 0))` t, con un promedio de `r split_digit(global(stack_sargazo_metod_conabio, c("mean"), na.rm=TRUE), 0)` t y una desviación estándar de `r split_digit(global(stack_sargazo_metod_conabio, c("sd"), na.rm=TRUE), 0)` t, así como una biomasa total de **`r split_digit(global(stack_sargazo_metod_conabio, c("sum"), na.rm=TRUE), 0)`** t en una superficie de `r split_digit(global(area_size_pixel_conabio, c("sum"), na.rm=TRUE), 0)`  km^2^.
 
 
 ```{r}
@@ -3878,27 +3911,27 @@ tbl_biomasa_sargazo_metodos <- tibble(Fuente = c("CONABIO", "CONABIO", "CONABIO"
                                                  "Píxel",
                                                  "RF",
                                                  "IDW"),
-                                      `Área km2` = c(split_digit(global(area_size_pixel_conabio, c("sum"), na.rm=TRUE)),
-                                                     split_digit(global(area_size_pixel_conabio, c("sum"), na.rm=TRUE)), 
-                                                     split_digit(global(area_size_pixel_conabio, c("sum"), na.rm=TRUE)),
-                                                     split_digit(global(area_size_pixel_sentinel, c("sum"), na.rm=TRUE)),
+                                      `Área km2` = c(split_digit(global(area_size_pixel_conabio, c("sum"), na.rm=TRUE),0),
+                                                     split_digit(global(area_size_pixel_conabio, c("sum"), na.rm=TRUE),0), 
+                                                     split_digit(global(area_size_pixel_conabio, c("sum"), na.rm=TRUE),0),
+                                                     split_digit(global(area_size_pixel_sentinel, c("sum"), na.rm=TRUE),0),
                                                      split_digit(sum(df_area_rf$lyr.1)/1000000),
                                                      split_digit(sum(df_area_rast_idw2$lyr.1)/1000000)
 ),
                                       `Biomasa t` = c(
-                                        split_digit(as.numeric(global(stack_sargazo_sum, c("sum"), na.rm=TRUE))),
+                                        split_digit(as.numeric(global(stack_sargazo_sum, c("sum"), na.rm=TRUE)),0),
                                         split_digit(global(stack_sargazo_metod_conabio, c("sum"), na.rm=TRUE), 0),
-                                        split_digit(as.numeric(global(biomasa_area_conabio_resam, c("sum"), na.rm=TRUE))),
-                                        split_digit(as.numeric(global(biomasa_sentinel, c("sum"), na.rm=TRUE))), 
-                                  split_digit(as.numeric(global(biomasa_rf, c("sum"), na.rm=TRUE))),
-                                  split_digit(as.numeric(global(biomasa_idw, c("sum"), na.rm=TRUE)))
+                                        split_digit(as.numeric(global(biomasa_area_conabio_resam, c("sum"), na.rm=TRUE)),0),
+                                        split_digit(as.numeric(global(biomasa_sentinel, c("sum"), na.rm=TRUE)),0), 
+                                  split_digit(as.numeric(global(biomasa_rf, c("sum"), na.rm=TRUE)),0),
+                                  split_digit(as.numeric(global(biomasa_idw, c("sum"), na.rm=TRUE)),0)
                                                       ),
                                   `Intervalo de confianza` = c("",
                                                                "",
                                          "",
                                          "", 
-                                         paste0(split_digit(IC95_rf[[1]]), " - ", split_digit(IC95_rf[[2]])),
-                                         paste0(split_digit(IC95_idw[[1]]), " - ", split_digit(IC95_idw[[2]])))
+                                         paste0(split_digit(IC95_rf[[1]],0), " - ", split_digit(IC95_rf[[2]],0)),
+                                         paste0(split_digit(IC95_idw[[1]],0), " - ", split_digit(IC95_idw[[2]],0)))
                                        )
 
 ```
@@ -3921,8 +3954,8 @@ res_barrida <- area_barrida(data_proporcion_tipologias_summ_day, A_total_km2, ca
 
 ggplot() +
   geom_sf(data = mexico) +
-  geom_raster(data = df_interpolacion_aleatorio, aes(x = x, y = y, fill = layer)) +
-  scale_fill_gradientn(colours = paleta_chla,
+  geom_point(data = df_interpolacion_aleatorio, aes(x = x, y = y, color = layer)) +
+  scale_color_gradientn(colours = paleta_chla,
                        guide = guide_colorbar(barheight = unit(0.9, "npc"))
                        ) +
   geom_sf(data = poligonos_lancha, alpha = 0) +
@@ -3949,10 +3982,16 @@ ggplot() +
   facet_wrap(~ Metódo) +
   theme_map_main(legend.key.width = unit(0.2, "cm"),
                  legend.box.spacing = margin(b = 0.1, l=0.1, t=0.1, r=0.1))
+
+df_interpolacion_aleatorio <- df_interpolacion_aleatorio |> 
+  mutate(Survey = parse_number(crucero))
+
+write.csv(df_interpolacion_aleatorio, paste0("../datos/output/interpolacion_aleatorio_",parse_number(crucero),".csv"), row.names = F, fileEncoding = "latin1")
+
 ```
 
 
-Con la predicción de RF los valores de los pixeles oscilaron entre `r split_digit(min(df_biomasa_rf$layer))` y `r split_digit(max(df_biomasa_rf$layer))` t, con un promedio de `r split_digit(mean(df_biomasa_rf$layer))` y desviación estándar de `r split_digit(sd(df_biomasa_rf$layer))` t y una biomasa total de **`r split_digit(global(biomasa_rf, c("sum"), na.rm=TRUE))`** t en un área de **`r split_digit(sum(df_area_rf$lyr.1)/1000000)`** km^2^. Por otro lado, con la interpolación IDW los valores de las celdas fluctuaron entre `r split_digit(min(df_biomasa_idw$layer))` y `r split_digit(max(df_biomasa_idw$layer))` t, con un promedio de `r split_digit(mean(df_biomasa_idw$layer))` y desviación estándar de `r split_digit(sd(df_biomasa_idw$layer))` t y una biomasa total de **`r split_digit(global(biomasa_idw, c("sum"), na.rm=TRUE))`** t en una superficie de **`r split_digit(sum(df_area_rast_idw2$lyr.1)/1000000)`** km^2^ (@tbl-estimacion-biomasa-tabla-general). La biomasa estimada por el metódo de area barrida fue de **`r split_digit(as.numeric(res_barrida$biomasa_t))`** t.
+Con la predicción de RF los valores de los pixeles oscilaron entre `r split_digit(min(df_biomasa_rf$layer))` y `r split_digit(max(df_biomasa_rf$layer))` t, con un promedio de `r split_digit(mean(df_biomasa_rf$layer))` y desviación estándar de `r split_digit(sd(df_biomasa_rf$layer))` t y una biomasa total de **`r split_digit(global(biomasa_rf, c("sum"), na.rm=TRUE),0)`** t en un área de **`r split_digit(sum(df_area_rf$lyr.1)/1000000)`** km^2^. Por otro lado, con la interpolación IDW los valores de las celdas fluctuaron entre `r split_digit(min(df_biomasa_idw$layer))` y `r split_digit(max(df_biomasa_idw$layer))` t, con un promedio de `r split_digit(mean(df_biomasa_idw$layer))` y desviación estándar de `r split_digit(sd(df_biomasa_idw$layer))` t y una biomasa total de **`r split_digit(global(biomasa_idw, c("sum"), na.rm=TRUE),0)`** t en una superficie de **`r split_digit(sum(df_area_rast_idw2$lyr.1)/1000000)`** km^2^ (@tbl-estimacion-biomasa-tabla-general). La biomasa estimada por el metódo de area barrida fue de **`r split_digit(as.numeric(res_barrida$biomasa_t))`** t en un área total de `r split_digit(A_total_km2, 0)` km^2^.
 
 
 ```{r}
@@ -3961,6 +4000,8 @@ Con la predicción de RF los valores de los pixeles oscilaron entre `r split_dig
 
 tbl_biomasa_sargazo_metodos |> 
   kableExtra::kbl()
+
+write.csv(mutate(tbl_biomasa_sargazo_metodos, Survey = parse_number(crucero)), paste0("../datos/output/tbl_biomasa_sargazo_metodos_", parse_number(crucero),".csv"), row.names = F, fileEncoding = "latin1")
 
 ```
 
